@@ -61,6 +61,8 @@
       mic.dataset.state = "idle";
       el("span", "nh-mic-dot", mic);
       this.micLabelEl = el("span", "nh-mic-label", mic);
+      mic.setAttribute("role", "status");
+      mic.setAttribute("aria-live", "polite");
       this.micEl = mic;
       document.body.appendChild(mic);
     }
@@ -183,7 +185,6 @@
       this.inputEl.value = current ? current + " " + value : value;
       this.resizeInput();
       this.scroll();
-      this.focus();
     }
   }
 

@@ -55,6 +55,7 @@ const state = {
   lastGeneration: -1,
   pttActive: false,
   speech: null,
+  speechTimer: null,
   socket: null,
   connected: false,
   connecting: false,
@@ -110,13 +111,19 @@ function writeToPython(payload) {
 }
 
 function clearOwnerInput() {
-  if (state.pttActive && state.sessionId) {
+  if (state.sessionId) {
     const generation = Math.max(state.lastGeneration + 1, Date.now() * 1000);
     state.lastGeneration = generation;
     writeToPython({ action: "asr_ptt_state", active: false, cancelled: true,
       generation, session_id: state.sessionId });
   }
   state.pttActive = false;
+  clearSpeech();
+}
+
+function clearSpeech() {
+  clearTimeout(state.speechTimer);
+  state.speechTimer = null;
   if (state.speech) {
     writeToPython({ action: "speech_state", active: false,
       character: state.speech.character, speech_id: state.speech.speech_id });
@@ -240,6 +247,8 @@ function connectToPython() {
     state.lastGeneration = -1;
     state.pttActive = false;
     state.speech = null;
+    clearTimeout(state.speechTimer);
+    state.speechTimer = null;
     state.socket = null;
     if (wasConnected) log("python connection closed");
     broadcastStatus();
@@ -293,7 +302,8 @@ function sendJson(response, statusCode, payload) {
 
 function serveAudio(request, response, token) {
   const entry = state.audioTokens.get(token);
-  if (!entry) {
+  if (!entry || Date.now() - entry.createdAt > AUDIO_TOKEN_TTL_MS) {
+    state.audioTokens.delete(token);
     sendJson(response, 404, { error: "audio_token_not_found" });
     return;
   }
@@ -458,8 +468,15 @@ const server = http.createServer(async (request, response) => {
       state.lastGeneration = payload.generation;
       state.pttActive = payload.active;
     } else if (payload.action === "speech_state") {
-      if (payload.active === true) state.speech = { character: payload.character, speech_id: payload.speech_id };
-      else if (state.speech?.speech_id === payload.speech_id) state.speech = null;
+      if (payload.active === true) {
+        clearTimeout(state.speechTimer);
+        state.speech = { character: payload.character, speech_id: payload.speech_id };
+        state.speechTimer = setTimeout(clearSpeech, 185000);
+      } else if (state.speech?.speech_id === payload.speech_id) {
+        clearTimeout(state.speechTimer);
+        state.speechTimer = null;
+        state.speech = null;
+      }
     }
     sendJson(response, 202, { ok: true });
     return;

@@ -58,10 +58,24 @@
         onSend: (text) => this.send(text),
         onClose: () => this.close(),
       });
-      this.modal = null;
+      this.isOpen = false;
+      this.keyGuard = null;
+      this.cursorState = null;
+      this.previousInputEnabled = true;
       this.pending = new Map();
       this.byUid = new Map();
       this.playToken = 0;
+      this.bindTypingFocus();
+    }
+
+    bindTypingFocus() {
+      const input = this.ui.inputEl;
+      input.addEventListener("focus", () => {
+        if (this.isOpen) this.game.input.enabled = false;
+      });
+      input.addEventListener("blur", () => {
+        if (this.isOpen) this.game.input.enabled = true;
+      });
     }
 
     start() {
@@ -82,43 +96,72 @@
     }
 
     open() {
-      if (this.modal) {
+      if (this.isOpen) {
         this.ui.focus();
         return;
       }
-      this.modal = this.game.ui.openModal(this.ui.root, {
-        closable: false,
-        onClose: () => {
-          this.modal = null;
-          this.game.input.enabled = true;
-        },
-      });
-      this.game.input.enabled = false;
+      if (this.game.ui.modal) return;
+      this.isOpen = true;
+      this.ui.show();
+      document.body.classList.add("nh-dock-open");
+      this.releasePointer();
       this.clearKeys();
-      this.escapeHandler = (event) => {
-        if (event.code !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.close();
-      };
-      window.addEventListener("keydown", this.escapeHandler, true);
+      this.previousInputEnabled = this.game.input.enabled !== false;
+      this.game.input.enabled = false;
+      this.keyGuard = (event) => this.guardKey(event);
+      window.addEventListener("keydown", this.keyGuard, true);
       this.ui.focus();
       this.ui.scroll();
     }
 
     close() {
-      if (!this.modal) return;
-      if (this.escapeHandler) {
-        window.removeEventListener("keydown", this.escapeHandler, true);
-        this.escapeHandler = null;
+      if (!this.isOpen) return;
+      this.isOpen = false;
+      if (this.keyGuard) {
+        window.removeEventListener("keydown", this.keyGuard, true);
+        this.keyGuard = null;
       }
       this.cancelPlayback();
       this.ui.clearThinking();
       this.ui.setBusy(false);
-      this.modal.close();
-      this.modal = null;
-      this.game.input.enabled = true;
+      this.ui.hide();
+      document.body.classList.remove("nh-dock-open");
       this.clearKeys();
+      this.game.input.enabled = this.previousInputEnabled;
+      this.restorePointer();
+    }
+
+    guardKey(event) {
+      // Пока идёт набор, игра не должна получать клавиши: движение выключается
+      // через input.enabled, а Escape перехватываем здесь, иначе он откроет
+      // паузу вместо закрытия панели.
+      if (event.code !== "Escape") return;
+      if (this.game.ui.modal) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.close();
+    }
+
+    releasePointer() {
+      const game = this.game;
+      this.cursorState = {
+        cursorGame: Boolean(game.cursorGame),
+        relockEnabled: Boolean(game.relockEnabled),
+      };
+      game.cursorGame = true;
+      if (document.exitPointerLock) document.exitPointerLock();
+    }
+
+    restorePointer() {
+      const state = this.cursorState;
+      if (!state) return;
+      const game = this.game;
+      game.cursorGame = state.cursorGame;
+      game.relockEnabled = state.relockEnabled;
+      this.cursorState = null;
+      if (!game.inPlay || game.engine.paused) return;
+      game.input.wantLock = true;
+      if (typeof game.relock === "function") game.relock();
     }
 
     clearKeys() {
@@ -362,7 +405,8 @@
       if (NH.mode !== "sandbox" || !game.inPlay) return;
       if (game.ui.modal) return;
       event.preventDefault();
-      app.open();
+      if (app.isOpen) app.close();
+      else app.open();
     });
   }
 
@@ -408,6 +452,8 @@
       game.ui.fade(0, 1.2);
       game.setControl(true);
       game.ui.setHud(true);
+      game.story.cancel();
+      game.ui.hideSubtitle();
 
       NH.mode = "sandbox";
       game.ui.toast(NH.t("Нажмите T, чтобы написать Харуко"));

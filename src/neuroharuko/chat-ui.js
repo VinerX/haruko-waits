@@ -19,29 +19,31 @@
     }
 
     build() {
-      const chat = el("div", "nh-chat");
-      chat.setAttribute("role", "dialog");
-      chat.setAttribute("aria-label", NH.t("Чат с Харуко"));
-      this.root = chat;
+      const dock = el("div", "nh-dock");
+      dock.setAttribute("role", "log");
+      dock.setAttribute("aria-label", NH.t("Чат с Харуко"));
+      dock.hidden = true;
+      this.root = dock;
 
-      const head = el("header", "nh-head", chat);
-      const title = el("div", "", head);
-      el("b", "", title, NH.t("Харуко"));
-      this.statusEl = el("span", "nh-status", title, NH.t("проверяем связь…"));
+      const head = el("header", "nh-head", dock);
+      el("b", "", head, NH.t("Харуко"));
+      this.statusEl = el("span", "nh-status", head, NH.t("проверяем связь…"));
       this.statusEl.dataset.state = "offline";
+      el("span", "nh-spacer", head);
+      el("span", "nh-hint", head, NH.t("T — открыть/закрыть · Esc — закрыть"));
 
       const close = el("button", "nh-close", head, "✕");
       close.type = "button";
       close.setAttribute("aria-label", NH.t("Закрыть"));
       close.addEventListener("click", () => this.requestClose());
 
-      this.logEl = el("div", "nh-log", chat);
+      this.logEl = el("div", "nh-log", dock);
       this.logEl.setAttribute("aria-live", "polite");
 
-      const form = el("form", "nh-compose", chat);
+      const form = el("form", "nh-compose", dock);
       this.inputEl = el("textarea", "nh-input", form);
       this.inputEl.rows = 1;
-      this.inputEl.placeholder = NH.t("Написать Харуко… Enter — отправить, Esc — закрыть");
+      this.inputEl.placeholder = NH.t("Написать Харуко… Enter — отправить, Shift+Enter — новая строка");
       this.inputEl.addEventListener("keydown", (event) => this.onInputKey(event));
       this.inputEl.addEventListener("input", () => this.resizeInput());
 
@@ -52,7 +54,19 @@
         this.submit();
       });
 
-      el("div", "nh-hint", chat, NH.t("Ответ приходит из NeuroMita через локальный мост"));
+      document.body.appendChild(dock);
+    }
+
+    get visible() {
+      return !this.root.hidden;
+    }
+
+    show() {
+      this.root.hidden = false;
+    }
+
+    hide() {
+      this.root.hidden = true;
     }
 
     requestClose() {
@@ -60,7 +74,6 @@
     }
 
     onInputKey(event) {
-      event.stopPropagation();
       if (event.code === "Escape") {
         event.preventDefault();
         this.requestClose();
@@ -78,12 +91,13 @@
       if (!text) return;
       this.inputEl.value = "";
       this.resizeInput();
+      this.scroll();
       if (this.onSend) this.onSend(text);
     }
 
     resizeInput() {
       this.inputEl.style.height = "auto";
-      this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 240) + "px";
+      this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 132) + "px";
     }
 
     focus() {
@@ -139,10 +153,10 @@
     setBusy(busy) {
       this.busy = Boolean(busy);
       this.sendEl.disabled = this.busy;
-      this.inputEl.disabled = this.busy;
       if (!this.busy) this.focus();
     }
   }
 
   NH.ChatUI = ChatUI;
 })(window.NeuroHaruko = window.NeuroHaruko || {});
+

@@ -10,6 +10,7 @@
     python_unavailable: "Python не подключён",
     bridge_unreachable: "Мост не отвечает",
     input_not_owned: "Управление сейчас у другого клиента игры",
+    wrong_input_mode: "Выберите режим Push-to-talk в NeuroMita",
     capture_not_ready: "Микрофон ещё не готов",
     microphone_test: "Идёт проверка микрофона в NeuroMita",
     microphone_disabled: "Микрофон выключен в NeuroMita",
@@ -25,92 +26,140 @@
   class PttController {
     constructor(app) {
       this.app = app;
-      this.active = false;
-      this.generation = 0;
+      this.generation = Date.now() * 1000;
+      this.capture = null;
       this.phase = "idle";
-      this.heartbeat = null;
-      this.ackTimer = null;
-      this.resultTimer = null;
       this.hideTimer = null;
+      this.settings = null;
+      this.session = "";
       this.onKeyDown = (event) => this.handleKeyDown(event);
       this.onKeyUp = (event) => this.handleKeyUp(event);
     }
 
-    get game() {
-      return this.app.game;
-    }
+    get game() { return this.app.game; }
 
     start() {
       window.addEventListener("keydown", this.onKeyDown, true);
       window.addEventListener("keyup", this.onKeyUp, true);
       window.addEventListener("blur", () => this.cancel());
+      window.addEventListener("pagehide", () => this.cancel());
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) this.cancel();
       });
     }
 
+    onStatus(status) {
+      const session = this.app.bridge.connected ? String(status?.python?.session_id || "") : "";
+      if (session === this.session) return;
+      this.cancel();
+      this.session = session;
+      this.settings = null;
+      if (session) this.refreshSettings();
+    }
+
+    refreshSettings() {
+      if (this.session) this.app.bridge.send({ action: "get_settings" }).catch(() => {});
+    }
+
+    canCapture() {
+      return NH.mode === "sandbox" && this.game.inPlay && !this.game.ui.modal && !document.hidden;
+    }
+
     handleKeyDown(event) {
-      if (event.code !== "KeyV" || event.repeat) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (isTypingTarget(event.target)) return;
-      if (NH.mode !== "sandbox" || !this.game.inPlay) return;
-      if (this.game.ui.modal) return;
+      if (event.code !== "KeyV" || event.repeat || event.isComposing) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target)) return;
+      if (!this.canCapture()) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
       this.press();
     }
 
     handleKeyUp(event) {
-      if (event.code !== "KeyV" || !this.active) return;
+      if (event.code !== "KeyV" || !this.capture?.held) return;
+      event.preventDefault();
       this.release();
     }
 
     press() {
-      if (this.active) return;
-      if (!this.app.bridge.connected) {
-        this.showError(NH.t(ERROR_TEXT.python_unavailable));
+      if (this.capture || !this.canCapture()) return;
+      if (!this.app.bridge.connected || !this.session) {
+        this.showError(this.describe("python_unavailable"));
         return;
       }
-      this.active = true;
-      this.setPhase("listening");
-      this.send(true, false);
-      this.heartbeat = setInterval(() => this.send(true, false), HEARTBEAT_MS);
-      this.ackTimer = setTimeout(() => {
-        this.fail("capture_timeout");
-      }, ACK_TIMEOUT_MS);
+      this.refreshSettings();
+      if (this.app.speaking) {
+        this.showError(this.describe("speech_blocked"));
+        return;
+      }
+      clearTimeout(this.hideTimer);
+      const capture = {
+        session: this.session, held: true, first: 0, last: 0,
+        id: "", revision: -1, acked: false, heartbeat: null,
+        ackTimer: null, resultTimer: null,
+      };
+      this.capture = capture;
+      this.setPhase("starting");
+      capture.ackTimer = setTimeout(() => this.fail("capture_timeout", capture), ACK_TIMEOUT_MS);
+      this.send(capture, true, false);
+      capture.heartbeat = setInterval(() => {
+        if (this.capture !== capture) return;
+        if (!this.canCapture() || this.app.speaking) this.cancel();
+        else this.send(capture, true, false);
+      }, HEARTBEAT_MS);
     }
 
     release() {
-      if (!this.active) return;
-      this.active = false;
-      this.clearTimers();
+      const capture = this.capture;
+      if (!capture?.held) return;
+      capture.held = false;
+      clearInterval(capture.heartbeat);
       this.setPhase("recognizing");
-      this.send(false, false);
-      this.resultTimer = setTimeout(() => this.fail("recognition_timeout"), RESULT_TIMEOUT_MS);
+      this.send(capture, false, false);
+      capture.resultTimer = setTimeout(() => this.fail("recognition_timeout", capture), RESULT_TIMEOUT_MS);
+      // Keep the start ACK deadline even when V was released before the ACK.
+    }
+
+    clearCapture(capture, notify) {
+      if (this.capture !== capture || !capture) return;
+      this.capture = null;
+      clearInterval(capture.heartbeat);
+      clearTimeout(capture.ackTimer);
+      clearTimeout(capture.resultTimer);
+      if (notify && this.app.bridge.connected && capture.session === this.session) {
+        this.send(capture, false, true);
+      }
     }
 
     cancel() {
-      if (!this.active && this.phase === "idle") return;
-      const wasActive = this.active;
-      this.active = false;
-      this.clearTimers();
-      if (wasActive) this.send(false, true);
+      this.clearCapture(this.capture, true);
+      clearTimeout(this.hideTimer);
       this.setPhase("idle");
     }
 
-    send(active, cancelled) {
-      this.generation += 1;
-      this.app.bridge
-        .send({
-          action: "asr_ptt_state",
-          active: active,
-          generation: this.generation,
-          cancelled: cancelled,
-        })
-        .catch((error) => this.failFromError(error));
+    send(capture, active, cancelled) {
+      this.generation = Math.max(this.generation + 1, Date.now() * 1000);
+      const generation = this.generation;
+      if (!capture.first) capture.first = generation;
+      capture.last = generation;
+      this.app.bridge.send({
+        action: "asr_ptt_state", active, generation, cancelled,
+        expected_session_id: capture.session,
+      }).catch((error) => {
+        if (this.capture === capture && !cancelled) this.fail(String(error?.message || error), capture);
+      });
     }
 
     handleMessage(message) {
       if (!message || typeof message !== "object") return false;
+      if (message.type === "loaded_settings") {
+        this.settings = message.body?.settings || null;
+        const capture = this.capture;
+        if (capture && this.settings?.MIC_ACTIVE === false) this.fail("microphone_disabled", capture);
+        else if (capture && this.settings?.ASR_INPUT_MODE && this.settings.ASR_INPUT_MODE !== "ptt") {
+          this.fail("wrong_input_mode", capture);
+        }
+        return true;
+      }
       if (message.type === "asr_capture_state") {
         this.onCaptureState(message);
         return true;
@@ -122,111 +171,86 @@
       return false;
     }
 
+    matches(capture, message) {
+      return capture && message.session_id === capture.session &&
+        message.press_generation === capture.first &&
+        typeof message.capture_id === "string" && message.capture_id.length > 0 &&
+        (!capture.id || capture.id === message.capture_id);
+    }
+
     onCaptureState(message) {
-      const phase = String(message.phase || "");
-      if (phase === "ack") {
-        if (message.active === false && message.error) {
-          this.fail(String(message.error));
+      const capture = this.capture;
+      if (!capture || message.session_id !== capture.session) return;
+      if (message.phase === "ack") {
+        const generation = message.command_generation;
+        if (!Number.isSafeInteger(generation) || generation < capture.first || generation > capture.last) return;
+        if (message.accepted === false) {
+          if (generation === capture.last || !capture.acked) this.fail(String(message.error || "capture_not_ready"), capture);
           return;
         }
-        if (message.active === true) {
-          clearTimeout(this.ackTimer);
-          this.ackTimer = null;
-          this.setPhase("listening");
+        if (message.accepted === true && message.active === true) {
+          capture.acked = true;
+          clearTimeout(capture.ackTimer);
+          if (this.matches(capture, message)) capture.id = message.capture_id;
+          if (capture.held) this.setPhase("listening");
         }
         return;
       }
-      if (phase === "listening" || phase === "speech") {
-        if (this.active) this.setPhase("listening");
-        return;
-      }
-      if (phase === "recognizing") {
-        this.setPhase("recognizing");
-        return;
-      }
-      if (phase === "error") {
-        this.fail(String(message.error || ""));
-        return;
-      }
-      if (phase === "cancelled" || phase === "idle") {
-        if (!this.active && this.phase === "listening") this.setPhase("idle");
+      if (!this.matches(capture, message)) return;
+      if (!Number.isSafeInteger(message.revision) || message.revision <= capture.revision) return;
+      capture.id = message.capture_id;
+      capture.revision = message.revision;
+      if (message.phase === "error") this.fail(String(message.error || "capture_not_ready"), capture);
+      else if (message.phase === "cancelled") this.fail("capture_cancelled", capture);
+      else if (message.phase === "listening" || message.phase === "speech") {
+        if (capture.held && capture.acked) this.setPhase("listening");
+      } else if (message.phase === "recognizing" && !capture.held) this.setPhase("recognizing");
+      else if (message.phase === "idle" && !capture.held && !message.pending) {
+        // No final text (empty capture). Python sends final text before terminal state.
+        this.clearCapture(capture, false);
+        this.setPhase("idle");
       }
     }
 
     onText(message) {
+      const capture = this.capture;
+      if (!this.matches(capture, message) || message.final !== true) return;
+      if (!Number.isSafeInteger(message.revision) || message.revision < capture.revision) return;
       const text = String(message.text || "").trim();
-      const final = message.final !== false;
-      if (!final) return;
-      this.clearTimers();
-      this.active = false;
+      this.clearCapture(capture, capture.held);
       this.setPhase("idle");
-      if (!text) {
-        this.showError(NH.t("Не удалось разобрать речь"));
-        return;
-      }
-      if (message.autosend === true) {
-        this.app.open();
-        this.app.send(text);
-        return;
-      }
-      this.app.open();
+      if (!text || !this.canCapture()) return;
+      // Preserve the draft: autosend is intentionally deferred until its delay,
+      // speech and manual-edit semantics can be implemented without data loss.
+      if (!this.app.isOpen) this.app.open();
       this.app.ui.appendDraft(text);
     }
 
-    fail(code) {
-      this.clearTimers();
-      this.active = false;
+    fail(code, capture = this.capture) {
+      if (capture && this.capture !== capture) return;
+      this.clearCapture(capture, true);
       this.showError(NH.t("Голосовой ввод") + ": " + this.describe(code));
-    }
-
-    failFromError(error) {
-      const message = String((error && error.message) || error || "");
-      if (message.indexOf("python_unavailable") >= 0) {
-        this.fail("python_unavailable");
-        return;
-      }
-      if (message.indexOf("bridge_unreachable") >= 0) {
-        this.fail("bridge_unreachable");
-        return;
-      }
-      this.showError(message);
     }
 
     describe(code) {
       const key = String(code || "");
       const known = ERROR_TEXT[key];
-      if (known) return NH.t(known);
-      if (!key) return NH.t("неизвестная ошибка");
-      return key;
+      return known ? NH.t(known) : key || NH.t("неизвестная ошибка");
     }
 
     showError(text) {
-      this.setPhase("error", text);
       clearTimeout(this.hideTimer);
-      this.hideTimer = setTimeout(() => this.setPhase("idle"), ERROR_VISIBLE_MS);
+      this.setPhase("error", text);
+      this.hideTimer = setTimeout(() => {
+        if (!this.capture && this.phase === "error") this.setPhase("idle");
+      }, ERROR_VISIBLE_MS);
     }
 
     setPhase(phase, label) {
       this.phase = phase;
-      if (phase === "idle") {
-        this.app.ui.setMic("idle");
-        return;
-      }
-      if (phase === "error") {
-        this.app.ui.setMic("error", label);
-        return;
-      }
-      const text = phase === "recognizing" ? NH.t("распознаю…") : NH.t("слушаю…");
-      this.app.ui.setMic(phase, text);
-    }
-
-    clearTimers() {
-      if (this.heartbeat) clearInterval(this.heartbeat);
-      if (this.ackTimer) clearTimeout(this.ackTimer);
-      if (this.resultTimer) clearTimeout(this.resultTimer);
-      this.heartbeat = null;
-      this.ackTimer = null;
-      this.resultTimer = null;
+      const text = phase === "starting" ? NH.t("ожидаю подтверждения…") :
+        phase === "recognizing" ? NH.t("распознаю…") : NH.t("слушаю…");
+      this.app.ui.setMic(phase, phase === "error" ? label : text);
     }
   }
 

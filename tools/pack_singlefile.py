@@ -34,6 +34,7 @@ NEUROHARUKO_SCRIPTS = (
     "voice.js",
     "bridge-client.js",
     "chat-ui.js",
+    "asr.js",
     "app.js",
 )
 

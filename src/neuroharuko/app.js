@@ -58,6 +58,7 @@
         onSend: (text) => this.send(text),
         onClose: () => this.close(),
       });
+      this.ptt = new NH.PttController(this);
       this.isOpen = false;
       this.keyGuard = null;
       this.cursorState = null;
@@ -65,6 +66,7 @@
       this.pending = new Map();
       this.byUid = new Map();
       this.playToken = 0;
+      this.speaking = false;
       this.bindTypingFocus();
     }
 
@@ -82,6 +84,7 @@
       this.bridge.on("status", (status) => this.onStatus(status));
       this.bridge.on("message", (message) => this.onMessage(message));
       this.bridge.start();
+      this.ptt.start();
       this.ui.setStatus(NH.t("проверяем связь…"), "busy");
     }
 
@@ -110,7 +113,6 @@
       this.game.input.enabled = false;
       this.keyGuard = (event) => this.guardKey(event);
       window.addEventListener("keydown", this.keyGuard, true);
-      this.ui.focus();
       this.ui.scroll();
     }
 
@@ -132,14 +134,22 @@
     }
 
     guardKey(event) {
-      // Пока идёт набор, игра не должна получать клавиши: движение выключается
-      // через input.enabled, а Escape перехватываем здесь, иначе он откроет
-      // паузу вместо закрытия панели.
-      if (event.code !== "Escape") return;
+      // Игра не должна получать клавиши, пока открыта панель: движение выключено
+      // через input.enabled, Escape закрывает панель вместо паузы, а Enter
+      // переводит её из просмотра в набор — иначе фокус в поле ввода всегда
+      // забирал бы V у голосового ввода.
       if (this.game.ui.modal) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.close();
+      if (event.code === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.close();
+        return;
+      }
+      if (event.code === "Enter" && event.target !== this.ui.inputEl) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.ui.focus();
+      }
     }
 
     releasePointer() {
@@ -216,6 +226,7 @@
     }
 
     onMessage(message) {
+      if (this.ptt.handleMessage(message)) return;
       if (!message || message.type !== "task_update") return;
       const body = message.body || {};
       const status = String(message.status || body.status || "");
@@ -277,7 +288,21 @@
       });
     }
 
-    async play(entry) {
+    play(entry) {
+      this.setSpeaking(true);
+      return this.playReply(entry).finally(() => this.setSpeaking(false));
+    }
+
+    setSpeaking(active) {
+      if (this.speaking === active) return;
+      this.speaking = active;
+      if (!this.bridge.connected) return;
+      this.bridge
+        .send({ action: "speech_state", active: active, character: NH.characterId })
+        .catch(() => {});
+    }
+
+    async playReply(entry) {
       const token = ++this.playToken;
       const result = entry.result || {};
       const segments = normalizeSegments(result);

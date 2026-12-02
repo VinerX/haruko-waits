@@ -202,3 +202,69 @@ body.nh-dock-open .subtitle {
   bottom: calc(clamp(220px, 34vh, 360px) + 26px);
 }
 
+/* Индикатор голосового ввода: виден и при закрытой панели. */
+.nh-mic-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, 80vw);
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(24, 12, 22, 0.85);
+  border: 1px solid rgba(255, 143, 179, 0.45);
+  box-shadow: 0 8px 24px rgba(8, 3, 7, 0.45);
+  backdrop-filter: blur(10px);
+  color: var(--cream);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  z-index: 60;
+  pointer-events: none;
+}
+
+body.nh-dock-open .nh-mic-hud {
+  bottom: calc(clamp(220px, 34vh, 360px) + 18px);
+}
+
+.nh-mic-hud[hidden] {
+  display: none;
+}
+
+.nh-mic-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--rose);
+  animation: nh-mic-pulse 1.2s ease-out infinite;
+}
+
+.nh-mic-hud[data-state="recognizing"] .nh-mic-dot {
+  background: #ffc463;
+  animation: none;
+}
+
+.nh-mic-hud[data-state="error"] {
+  border-color: rgba(255, 107, 107, 0.6);
+  text-align: left;
+}
+
+.nh-mic-hud[data-state="error"] .nh-mic-dot {
+  background: #ff6b6b;
+  animation: none;
+}
+
+@keyframes nh-mic-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 105, 160, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 11px rgba(255, 105, 160, 0);
+  }
+}
+

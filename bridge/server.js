@@ -381,6 +381,14 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 400, { error: `action_not_allowed: ${payload.action}` });
       return;
     }
+    // Python сверяет session_id с идентификатором клиента, а его знает только мост.
+    if (payload.action === "asr_ptt_state") {
+      if (!state.sessionId) {
+        sendJson(response, 503, { error: "python_session_unknown" });
+        return;
+      }
+      payload.session_id = state.sessionId;
+    }
     if (!state.connected) {
       sendJson(response, 503, { error: "python_unavailable", detail: state.lastError });
       return;

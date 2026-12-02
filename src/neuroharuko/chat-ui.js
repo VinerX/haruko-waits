@@ -30,7 +30,7 @@
       this.statusEl = el("span", "nh-status", head, NH.t("проверяем связь…"));
       this.statusEl.dataset.state = "offline";
       el("span", "nh-spacer", head);
-      el("span", "nh-hint", head, NH.t("T — открыть/закрыть · Esc — закрыть"));
+      el("span", "nh-hint", head, NH.t("V — говорить · Enter — напечатать · Esc — закрыть"));
 
       const close = el("button", "nh-close", head, "✕");
       close.type = "button";
@@ -55,6 +55,14 @@
       });
 
       document.body.appendChild(dock);
+
+      const mic = el("div", "nh-mic-hud");
+      mic.hidden = true;
+      mic.dataset.state = "idle";
+      el("span", "nh-mic-dot", mic);
+      this.micLabelEl = el("span", "nh-mic-label", mic);
+      this.micEl = mic;
+      document.body.appendChild(mic);
     }
 
     get visible() {
@@ -92,6 +100,7 @@
       this.inputEl.value = "";
       this.resizeInput();
       this.scroll();
+      this.inputEl.blur();
       if (this.onSend) this.onSend(text);
     }
 
@@ -153,7 +162,28 @@
     setBusy(busy) {
       this.busy = Boolean(busy);
       this.sendEl.disabled = this.busy;
-      if (!this.busy) this.focus();
+    }
+
+    setMic(state, label) {
+      if (!state || state === "idle") {
+        this.micEl.hidden = true;
+        this.micEl.dataset.state = "idle";
+        this.micLabelEl.textContent = "";
+        return;
+      }
+      this.micEl.hidden = false;
+      this.micEl.dataset.state = state;
+      this.micLabelEl.textContent = label || "";
+    }
+
+    appendDraft(text) {
+      const value = String(text || "").trim();
+      if (!value) return;
+      const current = this.inputEl.value.trim();
+      this.inputEl.value = current ? current + " " + value : value;
+      this.resizeInput();
+      this.scroll();
+      this.focus();
     }
   }
 

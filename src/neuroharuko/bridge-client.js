@@ -11,6 +11,11 @@
       this.healthTimer = null;
       this.token = "";
       try { this.token = sessionStorage.getItem("nh.bridge.token") || ""; } catch {}
+      if (baseUrl === location.origin && /^#nh-token=[a-f0-9]{48}$/.test(location.hash)) {
+        this.token = location.hash.slice("#nh-token=".length);
+        history.replaceState(null, "", location.pathname + location.search);
+        try { sessionStorage.setItem("nh.bridge.token", this.token); } catch {}
+      }
       this.client = NH.uuid();
       this.streamReady = false;
     }
@@ -36,11 +41,11 @@
 
     authenticate() {
       if (!this.token) {
-        this.token = String(window.prompt("NeuroHaruko: paste the bridge access token from the Node console") || "").trim();
+        this.token = String(window.prompt(NH.t("NeuroHaruko: вставьте Bridge access token из окна Node.js")) || "").trim();
         if (!this.token) return false;
         try { sessionStorage.setItem("nh.bridge.token", this.token); } catch {}
-        this.start();
       }
+      if (!this.source) this.start();
       return true;
     }
 
@@ -49,6 +54,12 @@
     start() {
       this.stop();
       if (!this.token) return;
+      this.openStream();
+      this.healthTimer = setInterval(() => this.checkHealth(), 5000);
+      this.checkHealth();
+    }
+
+    openStream() {
       const query = new URLSearchParams({ token: this.token, client: this.client });
       this.source = new EventSource(`${this.baseUrl}/api/events?${query}`);
       this.source.addEventListener("status", (event) => {
@@ -74,8 +85,6 @@
         this.status = { bridge: null, python: { connected: false } };
         this.emit("status", this.status);
       };
-      this.healthTimer = setInterval(() => this.checkHealth(), 5000);
-      this.checkHealth();
     }
 
     stop() {
@@ -88,18 +97,28 @@
     }
 
     async checkHealth() {
+      const source = this.source;
       try {
         const response = await fetch(`${this.baseUrl}/api/health`, { cache: "no-store", headers: this.headers(), signal: AbortSignal.timeout(4000) });
+        if (this.source !== source) return;
         if (response.status === 401) {
           this.stop(); this.token = "";
           try { sessionStorage.removeItem("nh.bridge.token"); } catch {}
-          throw new Error("bridge_auth_required");
+          this.emit("status", { bridge: null, python: { connected: false, last_error: "bridge_auth_required" } });
+          return;
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        this.status = await response.json();
+        const status = await response.json();
+        if (this.source !== source) return;
+        this.status = status;
+        if (source?.readyState === EventSource.CLOSED && !status.clients) this.openStream();
         this.connected = this.streamReady && Boolean(this.status?.python?.connected);
-        this.emit("status", this.connected ? this.status : { bridge: null, python: { connected: false } });
+        this.emit("status", this.streamReady ? this.status : {
+          bridge: status.bridge,
+          python: { connected: false, last_error: status.clients ? "bridge_client_busy" : "" },
+        });
       } catch {
+        if (this.source !== source) return;
         this.connected = false;
         this.emit("status", { bridge: null, python: { connected: false } });
       }

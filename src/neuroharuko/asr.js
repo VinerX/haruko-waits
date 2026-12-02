@@ -101,7 +101,11 @@
       };
       this.capture = capture;
       this.setPhase("starting");
-      capture.preflight = setTimeout(() => this.beginCapture(capture), 750);
+      if (this.settings?.MIC_ACTIVE === true && this.settings?.ASR_INPUT_MODE === "ptt") {
+        this.beginCapture(capture);
+      } else {
+        capture.preflight = setTimeout(() => this.beginCapture(capture), 750);
+      }
       this.refreshSettings();
     }
 

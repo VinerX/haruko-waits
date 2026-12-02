@@ -2,9 +2,12 @@
   "use strict";
 
   const STORAGE_KEY = "neuroharuko.bridgeUrl";
+  const CHARACTER_KEY = "neuroharuko.character";
   const DEFAULT_BRIDGE_URL = "http://127.0.0.1:41234";
 
   function readBridgeUrl() {
+    if (location.protocol === "http:" && location.pathname === "/Haruko-Zhdet.html" &&
+        ["127.0.0.1", "localhost"].includes(location.hostname)) return location.origin;
     try {
       return window.localStorage.getItem(STORAGE_KEY) || DEFAULT_BRIDGE_URL;
     } catch {
@@ -12,13 +15,19 @@
     }
   }
 
-  NH.version = "0.1.0";
-  NH.characterId = "Cappie";
+  NH.version = "0.1.1";
+  NH.defaultCharacterId = "Cappie";
+  NH.characterId = NH.defaultCharacterId;
+  try { NH.characterId = localStorage.getItem(CHARACTER_KEY) || NH.defaultCharacterId; } catch {}
   NH.game = null;
   NH.mode = "menu";
   NH.config = {
     bridgeUrl: readBridgeUrl().replace(/\/+$/, ""),
-    characterId: NH.characterId,
+  };
+
+  NH.setCharacter = function setCharacter(id) {
+    NH.characterId = id;
+    try { localStorage.setItem(CHARACTER_KEY, id); } catch {}
   };
 
   NH.setBridgeUrl = function setBridgeUrl(url) {

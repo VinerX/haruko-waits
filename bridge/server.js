@@ -13,8 +13,9 @@ const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const ALLOWED_ACTIONS = new Set([
   "hello",
   "get_settings",
@@ -46,7 +47,10 @@ const CONFIG = {
   clientRole: readOption("client-role", process.env.NH_CLIENT_ROLE || "game"),
 };
 
-const accessToken = process.env.NH_BRIDGE_TOKEN || crypto.randomBytes(24).toString("hex");
+const openGame = process.argv.includes("--open");
+const gameFile = openGame ? path.join(__dirname, "../dist/Haruko-Zhdet.html") : null;
+if (gameFile && !fs.existsSync(gameFile)) throw new Error("Build dist/Haruko-Zhdet.html first");
+const accessToken = (!openGame && process.env.NH_BRIDGE_TOKEN) || crypto.randomBytes(24).toString("hex");
 if (!["127.0.0.1", "localhost"].includes(CONFIG.host)) {
   throw new Error("Bridge must bind to loopback");
 }
@@ -363,7 +367,7 @@ const server = http.createServer(async (request, response) => {
     const parsed = new URL(origin);
     allowedOrigin = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
   } catch {}
-  const hostAllowed = ["127.0.0.1", "localhost"].some(host => request.headers.host === host + ":" + CONFIG.httpPort);
+  const hostAllowed = ["127.0.0.1", "localhost"].some(host => request.headers.host === host + ":" + server.address().port);
   if (!hostAllowed || !allowedOrigin) {
     sendJson(response, 403, { error: "bridge_origin_denied" });
     return;
@@ -377,6 +381,21 @@ const server = http.createServer(async (request, response) => {
       "Access-Control-Max-Age": "600",
     });
     response.end();
+    return;
+  }
+
+  if (gameFile && request.method === "GET" && url.pathname === "/Haruko-Zhdet.html") {
+    const stream = fs.createReadStream(gameFile);
+    stream.on("open", () => {
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+      });
+      stream.pipe(response);
+    });
+    stream.on("error", () => response.destroy());
+    response.on("close", () => stream.destroy());
     return;
   }
 
@@ -491,11 +510,24 @@ const server = http.createServer(async (request, response) => {
   sendJson(response, 404, { error: "not_found" });
 });
 
+server.on("error", (error) => {
+  log(error.code === "EADDRINUSE" && openGame
+    ? "NeuroHaruko port is busy. Use the existing game tab or close the other bridge."
+    : error.message);
+  process.exitCode = 1;
+});
+
 server.listen(CONFIG.httpPort, CONFIG.host, () => {
-  log(`NeuroHaruko Bridge ${VERSION} on http://${CONFIG.host}:${CONFIG.httpPort}`);
+  const baseUrl = `http://${CONFIG.host}:${server.address().port}`;
+  log(`NeuroHaruko Bridge ${VERSION} on ${baseUrl}`);
   log(`Bridge access token: ${accessToken}`);
   log(`Python target ${CONFIG.pythonHost}:${CONFIG.pythonPort}`);
   connectToPython();
+  if (openGame) {
+    const url = `${baseUrl}/Haruko-Zhdet.html#nh-token=${accessToken}`;
+    const browser = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { stdio: "ignore" });
+    browser.on("error", () => log(`Open ${baseUrl}/Haruko-Zhdet.html in your browser and enter the token above.`));
+  }
 });
 
 function shutdown() {

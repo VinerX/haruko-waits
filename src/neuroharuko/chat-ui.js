@@ -13,6 +13,7 @@
     constructor(options) {
       this.onSend = options.onSend;
       this.onClose = options.onClose;
+      this.onCharacter = options.onCharacter;
       this.busy = false;
       this.thinking = null;
       this.build();
@@ -30,6 +31,11 @@
       this.statusEl = el("span", "nh-status", head, NH.t("проверяем связь…"));
       this.statusEl.dataset.state = "offline";
       el("span", "nh-spacer", head);
+      const characterLabel = el("label", "nh-character", head, "NeuroMita");
+      this.characterEl = el("select", "", characterLabel);
+      this.characterEl.title = NH.t("Персонаж NeuroMita для ответов и озвучки");
+      this.characterEl.addEventListener("change", () => this.onCharacter(this.characterEl.value));
+      this.setCharacters([], NH.characterId);
       el("span", "nh-hint", head, NH.t("V — говорить · Enter — напечатать · Esc — закрыть"));
 
       const close = el("button", "nh-close", head, "✕");
@@ -164,6 +170,15 @@
     setBusy(busy) {
       this.busy = Boolean(busy);
       this.sendEl.disabled = this.busy;
+    }
+
+    setCharacters(ids, selected) {
+      this.characterEl.replaceChildren();
+      for (const id of ids.length ? ids : [selected]) {
+        el("option", "", this.characterEl, id).value = id;
+      }
+      this.characterEl.value = selected;
+      this.characterEl.disabled = ids.length === 0;
     }
 
     setMic(state, label) {

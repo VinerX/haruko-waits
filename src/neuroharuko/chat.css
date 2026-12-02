@@ -63,6 +63,22 @@
   color: rgba(255, 255, 255, 0.35);
 }
 
+.nh-character {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.nh-character select {
+  max-width: 24vw;
+  padding: 3px 6px;
+  border: 1px solid #79586e;
+  border-radius: 5px;
+  color: inherit;
+  background: #301a2a;
+}
+
 .nh-close {
   width: 28px;
   height: 28px;

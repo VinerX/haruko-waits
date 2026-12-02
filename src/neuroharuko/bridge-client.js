@@ -39,12 +39,13 @@
       }
     }
 
-    authenticate() {
-      if (!this.token) {
-        this.token = String(window.prompt(NH.t("NeuroHaruko: вставьте Bridge access token из окна Node.js")) || "").trim();
-        if (!this.token) return false;
+    authenticate(token = "") {
+      if (token.trim() && token.trim() !== this.token) {
+        this.stop();
+        this.token = token.trim();
         try { sessionStorage.setItem("nh.bridge.token", this.token); } catch {}
       }
+      if (!this.token) return false;
       if (!this.source) this.start();
       return true;
     }

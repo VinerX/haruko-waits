@@ -71,6 +71,12 @@
       this.speechId = "";
       this.playWatchdog = null;
       this.playEntry = null;
+      this.captionPoint = game.engine.camera.position.clone();
+      this.captionScreen = this.captionPoint.clone();
+      this.worldCaption = document.createElement("div");
+      this.worldCaption.className = "nh-world-caption";
+      this.worldCaption.hidden = true;
+      document.body.appendChild(this.worldCaption);
       this.bindTypingFocus();
     }
 
@@ -109,7 +115,9 @@
     open() {
       if (this.isOpen) return;
       if (this.game.ui.modal) return;
-      this.bridge.authenticate();
+      if (!this.bridge.authenticate()) {
+        this.ui.setStatus(NH.t("Для связи запустите NeuroHaruko.cmd"), "offline");
+      }
       this.ptt.refreshSettings();
       this.isOpen = true;
       this.ui.show();
@@ -372,27 +380,61 @@
         if (token !== this.playToken || (handle && handle.stopped)) break;
 
         this.actions.applySegment(item.segment);
-        const progress = this.game.ui.subtitle(String(item.segment.text), {
-          who: NH.t("Харуко"),
-          force: true,
-        });
+        const text = String(item.segment.text);
+        const updateCaption = this.showCaption(text);
 
         while (token === this.playToken && clock() < item.end) {
           if (handle && handle.stopped) break;
-          if (typeof progress === "function") {
-            progress(Math.min(1, (clock() - item.start) / Math.max(0.05, item.duration)));
-          }
+          updateCaption(Math.min(1, (clock() - item.start) / Math.max(0.05, item.duration)));
           await nextFrame();
         }
-        if (token === this.playToken) this.game.ui.hideSubtitle();
+        if (token === this.playToken) this.hideCaption();
         if (token !== this.playToken || (handle && handle.stopped)) break;
       }
 
       if (token !== this.playToken) return;
-      this.game.ui.hideSubtitle();
+      this.hideCaption();
       this.finish(entry);
       this.ui.setBusy(false);
       this.ui.setStatus(NH.t("связь с NeuroMita есть"), "online");
+    }
+
+    showCaption(text) {
+      this.worldCaption.textContent = text;
+      let subtitle = false;
+      let progress;
+      return (fraction) => {
+        const visible = this.positionCaption();
+        this.worldCaption.hidden = !visible;
+        if (visible && subtitle) {
+          this.game.ui.hideSubtitle();
+          subtitle = false;
+        } else if (!visible && !subtitle) {
+          progress = this.game.ui.subtitle(text, { who: NH.t("Харуко"), force: true });
+          subtitle = true;
+        }
+        if (subtitle && typeof progress === "function") progress(fraction);
+      };
+    }
+
+    positionCaption() {
+      const { haruko, zone, engine: { camera } } = this.game;
+      if (!haruko?.visible) return false;
+      haruko.headPosition(this.captionPoint);
+      if (zone?.rayBlocked?.(camera.position, this.captionPoint)) return false;
+      this.captionPoint.y += 0.26;
+      const { x, y, z } = this.captionScreen.copy(this.captionPoint).project(camera);
+      if (z < -1 || z > 1 || Math.abs(x) > 0.76 || Math.abs(y) > 0.82) return false;
+      const top = (1 - y) * window.innerHeight / 2;
+      if (this.isOpen && top > this.ui.root.offsetTop - 8) return false;
+      this.worldCaption.style.left = `${(1 + x) * 50}%`;
+      this.worldCaption.style.top = `${top}px`;
+      return true;
+    }
+
+    hideCaption() {
+      this.worldCaption.hidden = true;
+      this.game.ui.hideSubtitle();
     }
 
     async fetchAudio(relative) {
@@ -419,7 +461,7 @@
         this.playEntry = null;
         this.ui.setBusy(false);
       }
-      this.game.ui.hideSubtitle();
+      this.hideCaption();
     }
 
     finish(entry) {
@@ -502,6 +544,10 @@
   NH.openChat = function openChat() {
     const app = NH.app || NH.ensureApp(NH.game || window.__neuroharukoGame);
     if (app) app.open();
+  };
+
+  NH.connectBridge = function connectBridge(token) {
+    return NH.app?.bridge.authenticate(String(token || "")) || false;
   };
 
   NH.openSandbox = async function openSandbox() {

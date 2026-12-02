@@ -21,7 +21,7 @@
 
     build() {
       const dock = el("div", "nh-dock");
-      dock.setAttribute("role", "log");
+      dock.setAttribute("role", "region");
       dock.setAttribute("aria-label", NH.t("Чат с Харуко"));
       dock.hidden = true;
       this.root = dock;
@@ -30,13 +30,22 @@
       el("b", "", head, NH.t("Харуко"));
       this.statusEl = el("span", "nh-status", head, NH.t("проверяем связь…"));
       this.statusEl.dataset.state = "offline";
-      el("span", "nh-spacer", head);
       const characterLabel = el("label", "nh-character", head, "NeuroMita");
       this.characterEl = el("select", "", characterLabel);
       this.characterEl.title = NH.t("Персонаж NeuroMita для ответов и озвучки");
       this.characterEl.addEventListener("change", () => this.onCharacter(this.characterEl.value));
       this.setCharacters([], NH.characterId);
-      el("span", "nh-hint", head, NH.t("V — говорить · Enter — напечатать · Esc — закрыть"));
+      const prompt = el("button", "nh-prompt", head, NH.t("Промпт"));
+      prompt.type = "button";
+      prompt.title = NH.t("Скачать промпт Харуко");
+      prompt.addEventListener("click", () => {
+        const url = URL.createObjectURL(new Blob([NH.characterPrompt + "\n"], { type: "text/plain;charset=utf-8" }));
+        const link = el("a");
+        link.href = url;
+        link.download = "main_template.txt";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
 
       const close = el("button", "nh-close", head, "✕");
       close.type = "button";
@@ -44,17 +53,21 @@
       close.addEventListener("click", () => this.requestClose());
 
       this.logEl = el("div", "nh-log", dock);
-      this.logEl.setAttribute("aria-live", "polite");
+      this.logEl.setAttribute("role", "log");
 
       const form = el("form", "nh-compose", dock);
       this.inputEl = el("textarea", "nh-input", form);
       this.inputEl.rows = 1;
-      this.inputEl.placeholder = NH.t("Написать Харуко… Enter — отправить, Shift+Enter — новая строка");
+      this.inputEl.placeholder = NH.t("Сообщение…");
+      this.inputEl.setAttribute("aria-label", NH.t("Сообщение Харуко"));
+      this.inputEl.title = NH.t("Enter — отправить, Shift+Enter — новая строка");
       this.inputEl.addEventListener("keydown", (event) => this.onInputKey(event));
       this.inputEl.addEventListener("input", () => this.resizeInput());
 
-      this.sendEl = el("button", "nh-send", form, NH.t("Отправить"));
+      this.sendEl = el("button", "nh-send", form, "↑");
       this.sendEl.type = "submit";
+      this.sendEl.title = NH.t("Отправить");
+      this.sendEl.setAttribute("aria-label", this.sendEl.title);
       form.addEventListener("submit", (event) => {
         event.preventDefault();
         this.submit();
@@ -109,12 +122,13 @@
       this.resizeInput();
       this.scroll();
       this.inputEl.blur();
+      this.sendEl.blur();
       if (this.onSend) this.onSend(text);
     }
 
     resizeInput() {
       this.inputEl.style.height = "auto";
-      this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 132) + "px";
+      this.inputEl.style.height = this.inputEl.scrollHeight + "px";
     }
 
     focus() {

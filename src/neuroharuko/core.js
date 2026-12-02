@@ -15,7 +15,7 @@
     }
   }
 
-  NH.version = "0.1.1";
+  NH.version = "0.1.2";
   NH.defaultCharacterId = "Cappie";
   NH.characterId = NH.defaultCharacterId;
   try { NH.characterId = localStorage.getItem(CHARACTER_KEY) || NH.defaultCharacterId; } catch {}

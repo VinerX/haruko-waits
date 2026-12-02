@@ -15,7 +15,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const ALLOWED_ACTIONS = new Set([
   "hello",
   "get_settings",
@@ -526,7 +526,7 @@ server.listen(CONFIG.httpPort, CONFIG.host, () => {
   if (openGame) {
     const url = `${baseUrl}/Haruko-Zhdet.html#nh-token=${accessToken}`;
     const browser = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { stdio: "ignore" });
-    browser.on("error", () => log(`Open ${baseUrl}/Haruko-Zhdet.html in your browser and enter the token above.`));
+    browser.on("error", () => log(`Open ${baseUrl}/Haruko-Zhdet.html in your browser and see the manual launch instructions in README.md.`));
   }
 });
 

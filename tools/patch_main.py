@@ -30,7 +30,7 @@ PATCHES = [
     Patch(
         name="game handle",
         anchor='A=new g(document.getElementById("app"));',
-        replacement='A=new g(document.getElementById("app")),window.__neuroharukoGame=A;',
+        replacement='A=new g(document.getElementById("app"));window.__neuroharukoGame=A;',
         marker="window.__neuroharukoGame=A;",
     ),
     Patch(

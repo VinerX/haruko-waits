@@ -684,13 +684,42 @@ void main(){
 
     js = js[:old_wq_start] + new_wq + js[old_wq_end:]
 
-    # --- 3.12 Part 2 FPS Optimizations ---
-    # (a) Interaction.pick() distance pre-check before recursive raycast
+    # --- 3.12 Part 2 FPS Optimizations & Wall-Occlusion Fix ---
+    # (a0) Exact slab-midplane ray occlusion on Physics (blocks objects behind 10cm walls,
+    #      closed 9cm doors, doorway headers, pillars, buried furniture backs like CRT TV, and wall-leaning)
     js = replace_once(
         js,
-        'pick(){const A=this.game.zone;if(!A)return null;const I=this.game.engine.camera;this.ray.setFromCamera(this.center,I);let C=null;for(const o of A.interactables.values()){if(!o.enabled)continue;let Q=o.object,t=!0;for(;Q;){if(!Q.visible){t=!1;break}Q=Q.parent}if(!t)continue;this.ray.far=o.range;const e=this.ray.intersectObject(o.object,!0);',
-        'pick(){const A=this.game.zone;if(!A)return null;const I=this.game.engine.camera;this.ray.setFromCamera(this.center,I);let C=null;const cp=I.position,tv=this._tv||(this._tv=new H);for(const o of A.interactables.values()){if(!o.enabled)continue;let Q=o.object,t=!0;for(;Q;){if(!Q.visible){t=!1;break}Q=Q.parent}if(!t)continue;const mw=o.object.matrixWorld.elements;tv.set(mw[12],mw[13],mw[14]);const md=o.range+3.2;if(cp.distanceToSquared(tv)>md*md)continue;this.ray.far=o.range;const e=this.ray.intersectObject(o.object,!0);',
-        'opt_interaction_pick_distance'
+        'rayBlocked(A,I,C=i=>i.tag==="wall"||i.tag==="door"){const i=new H().subVectors(I,A),B=i.length();if(B<.001)return null;i.divideScalar(B);const o=new He(A,i);let Q=null;const t=new kC,e=new H;for(const E of this.items){const s=E.def;if(!(!s.enabled||!C(s))&&(t.min.copy(s.center).sub(s.half),t.max.copy(s.center).add(s.half),!t.containsPoint(A)&&o.intersectBox(t,e))){const a=e.distanceTo(A);a<B&&(Q===null||a<Q)&&(Q=a)}}return Q}',
+        'rayBlocked(A,I,C=i=>i.tag==="wall"||i.tag==="door"){const i=new H().subVectors(I,A),B=i.length();if(B<.001)return null;i.divideScalar(B);const o=new He(A,i);let Q=null;const t=new kC,e=new H;for(const E of this.items){const s=E.def;if(!(!s.enabled||!C(s))&&(t.min.copy(s.center).sub(s.half),t.max.copy(s.center).add(s.half),!t.containsPoint(A)&&o.intersectBox(t,e))){const a=e.distanceTo(A);a<B&&(Q===null||a<Q)&&(Q=a)}}return Q}rayOccluded(A,I,C,i,P){for(const B of this.items){const s=B.def;if(!s.enabled||s===i||s.tag!=="wall"&&s.tag!=="door")continue;let ox=A.x-s.center.x,oy=A.y-s.center.y,oz=A.z-s.center.z,dx=I.x,dy=I.y,dz=I.z,cs=1,sn=0;if(s.rotY){cs=Math.cos(-s.rotY),sn=Math.sin(-s.rotY);const ox2=ox*cs-oz*sn,oz2=ox*sn+oz*cs,dx2=dx*cs-dz*sn,dz2=dx*sn+dz*cs;ox=ox2,oz=oz2,dx=dx2,dz=dz2}let t0=-1e9,t1=1e9;if(Math.abs(dx)<1e-8){if(Math.abs(ox)>s.half.x)continue}else{let a=(-s.half.x-ox)/dx,b=(s.half.x-ox)/dx;if(a>b){const k=a;a=b,b=k}if(a>t0)t0=a;if(b<t1)t1=b;if(t0>t1)continue}if(Math.abs(dy)<1e-8){if(Math.abs(oy)>s.half.y)continue}else{let a=(-s.half.y-oy)/dy,b=(s.half.y-oy)/dy;if(a>b){const k=a;a=b,b=k}if(a>t0)t0=a;if(b<t1)t1=b;if(t0>t1)continue}if(Math.abs(dz)<1e-8){if(Math.abs(oz)>s.half.z)continue}else{let a=(-s.half.z-oz)/dz,b=(s.half.z-oz)/dz;if(a>b){const k=a;a=b,b=k}if(a>t0)t0=a;if(b<t1)t1=b;if(t0>t1)continue}if(t1<=0)continue;const tm=(t0+t1)*.5;if(tm>0&&tm<C-.003)return!0;if(P&&t0>0&&C>t0+.001){let px=P.x-s.center.x,pz=P.z-s.center.z;if(s.rotY){const px2=px*cs-pz*sn,pz2=px*sn+pz*cs;px=px2,pz=pz2}const useX=s.half.x<s.half.z-.01?!0:s.half.z<s.half.x-.01?!1:Math.abs(ox)>=Math.abs(oz);if(useX?ox*px<=0:oz*pz<=0)return!0}}return!1}',
+        'fix_physics_ray_occluded'
+    )
+
+    # (a1) Add wall colliders for doorway/archway headers in Tg() + tag concrete pillar & corridor alcove walls
+    js = replace_once(
+        js,
+        'kh(g,A,I,G,f,k.top??2.1,e,t,B,o,h),l&&(k.bottom||0)>.02&&(k.bottom,A==="x"?g.collider(I,e/2,k.at,t,e,k.width,0,"glass"):g.collider(k.at,e/2,I,k.width,e,t,0,"glass")),D=f',
+        'kh(g,A,I,G,f,k.top??2.1,e,t,B,o,h),l&&e-(k.top??2.1)>.01&&(A==="x"?g.collider(I,((k.top??2.1)+e)/2,k.at,t,e-(k.top??2.1),k.width,0,"wall"):g.collider(k.at,((k.top??2.1)+e)/2,I,k.width,e-(k.top??2.1),t,0,"wall")),l&&(k.bottom||0)>.02&&(k.bottom,A==="x"?g.collider(I,e/2,k.at,t,e,k.width,0,"glass"):g.collider(k.at,e/2,I,k.width,e,t,0,"glass")),D=f',
+        'fix_tg_header_wall_colliders'
+    )
+    js = replace_once(
+        js,
+        'A.collider(.55,DC/2,.35,.36,DC,.36)',
+        'A.collider(.55,DC/2,.35,.36,DC,.36,0,"wall")',
+        'fix_basement_pillar_wall_tag'
+    )
+    js = replace_once(
+        js,
+        'A.collider(0,1.1,-9.68,1.3,2.2,.1);for(const IA of[-1,1])A.collider(IA*.6,1.1,-9.4,.1,2.2,.6);',
+        'A.collider(0,1.1,-9.68,1.3,2.2,.1,0,"wall");for(const IA of[-1,1])A.collider(IA*.6,1.1,-9.4,.1,2.2,.6,0,"wall");',
+        'fix_corridor_alcove_wall_tags'
+    )
+
+    # (a2) Interaction.pick(): distance pre-check + per-candidate exact wall/door occlusion
+    js = replace_once(
+        js,
+        'pick(){const A=this.game.zone;if(!A)return null;const I=this.game.engine.camera;this.ray.setFromCamera(this.center,I);let C=null;for(const o of A.interactables.values()){if(!o.enabled)continue;let Q=o.object,t=!0;for(;Q;){if(!Q.visible){t=!1;break}Q=Q.parent}if(!t)continue;this.ray.far=o.range;const e=this.ray.intersectObject(o.object,!0);e.length&&(!C||e[0].distance<C.distance)&&(C={entry:o,distance:e[0].distance,point:e[0].point})}const i=this.game.haruko;if(i?.visible&&i.talkable){this.ray.far=2.4;const o=i.hitTest(this.ray.ray);o!==null&&o<=2.4&&(!C||o<C.distance)&&(C={entry:i.entry,distance:o,point:this.ray.ray.at(o,new H)})}if(!C)return null;const B=this.game.physics?.rayBlocked(I.position,C.point,o=>o.tag==="wall"||o.tag==="door"&&!String(C.entry.id).startsWith("door:"));return B!=null&&B<C.distance-.12?null:C.entry}',
+        'pick(){const A=this.game.zone;if(!A)return null;const I=this.game.engine.camera;this.ray.setFromCamera(this.center,I);let C=null;const cp=I.position,dr=this.ray.ray.direction,tv=this._tv||(this._tv=new H),ph=this.game.physics;for(const o of A.interactables.values()){if(!o.enabled)continue;let Q=o.object,t=!0;for(;Q;){if(!Q.visible){t=!1;break}Q=Q.parent}if(!t)continue;const mw=o.object.matrixWorld.elements;tv.set(mw[12],mw[13],mw[14]);const md=o.range+3.2;if(cp.distanceToSquared(tv)>md*md)continue;const mx=C?Math.min(o.range,C.distance):o.range;this.ray.far=mx;const e=this.ray.intersectObject(o.object,!0);if(!e.length)continue;const hd=e[0].distance;if(C&&hd>=C.distance)continue;const sd=String(o.id).startsWith("door:")?A.doors.get(o.id.slice(5))?.closedCollider:null;if(ph?.rayOccluded?.(cp,dr,hd,sd,tv))continue;C={entry:o,distance:hd,point:e[0].point}}const i=this.game.haruko;if(i?.visible&&i.talkable){const mx=C?Math.min(2.4,C.distance):2.4;this.ray.far=mx;const o=i.hitTest(this.ray.ray);o!==null&&o<=mx&&(!C||o<C.distance)&&!ph?.rayOccluded?.(cp,dr,o,null,i.group.position)&&(C={entry:i.entry,distance:o,point:this.ray.ray.at(o,new H)})}return C?C.entry:null}',
+        'opt_interaction_pick_distance_and_occlusion'
     )
 
     # (b) Curtain sway: skip expensive CPU computeVertexNormals() + throttle updates

@@ -45,11 +45,11 @@
       return audio.ctx.decodeAudioData(arrayBuffer.slice(0));
     }
 
-    async play(arrayBuffer, text) {
+    async play(arrayBuffer, text, isCurrent = () => true) {
       const audio = this.ensureChannel();
       if (!audio || !audio.ctx) return null;
       const buffer = await this.decode(arrayBuffer);
-      if (!buffer) return null;
+      if (!buffer || !isCurrent()) return null;
 
       audio.stopVoice();
       const key = "__nh_" + Date.now() + "_" + ++this.counter;
@@ -61,11 +61,15 @@
       const position = () => this.game.haruko.headPosition(this.headPoint);
       try {
         const handle = await audio.speak(key, { position: position });
+        if (!isCurrent()) {
+          if (handle && audio.current === handle) audio.stopVoice();
+          return null;
+        }
         if (handle) return handle;
       } catch (error) {
         NH.warn("native dynamic speak failed, playing raw audio", error);
       }
-      return this.playRaw(buffer);
+      return isCurrent() ? this.playRaw(buffer) : null;
     }
 
     playRaw(buffer) {

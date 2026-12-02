@@ -27,6 +27,16 @@ MIME_MAP = {
     ".wasm": "application/wasm",
 }
 
+NEUROHARUKO_SCRIPTS = (
+    "core.js",
+    "prompt.js",
+    "actions.js",
+    "voice.js",
+    "bridge-client.js",
+    "chat-ui.js",
+    "app.js",
+)
+
 
 def detect_mime(path: Path) -> str:
     ext = path.suffix.lower()
@@ -38,8 +48,13 @@ def detect_mime(path: Path) -> str:
 
 def pack_singlefile(repo_root: Path, out_path: Path) -> None:
     style_css = (repo_root / "src" / "style.css").read_text("utf-8")
+    chat_css = (repo_root / "src" / "neuroharuko" / "chat.css").read_text("utf-8")
     boot_js = (repo_root / "src" / "bootstrap.js").read_text("utf-8")
     main_js = (repo_root / "src" / "main.js").read_text("utf-8")
+    neuroharuko_js = [
+        (repo_root / "src" / "neuroharuko" / name).read_text("utf-8")
+        for name in NEUROHARUKO_SCRIPTS
+    ]
     assets_root = repo_root / "assets"
 
     asset_files = sorted(
@@ -63,6 +78,7 @@ def pack_singlefile(repo_root: Path, out_path: Path) -> None:
             '  <style>'
         )
         f.write(style_css)
+        f.write(chat_css)
         f.write(
             '</style>\n'
             '</head>\n'
@@ -77,6 +93,11 @@ def pack_singlefile(repo_root: Path, out_path: Path) -> None:
         )
         f.write(boot_js)
         f.write('</script>\n')
+
+        for script in neuroharuko_js:
+            f.write('<script>')
+            f.write(script)
+            f.write('</script>\n')
 
         for p in asset_files:
             rel = p.relative_to(repo_root).as_posix()

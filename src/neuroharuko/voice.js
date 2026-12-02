@@ -1,0 +1,106 @@
+(function (NH) {
+  "use strict";
+
+  const MAX_DYNAMIC_LINES = 48;
+
+  class VoicePlayer {
+    constructor(game) {
+      this.game = game;
+      this.counter = 0;
+      this.headPoint = game.engine.camera.position.clone();
+    }
+
+    get audio() {
+      return this.game.audio;
+    }
+
+    ensureChannel() {
+      const audio = this.audio;
+      if (!audio) return null;
+      audio.manifests = audio.manifests || {};
+      audio.manifests.ru = audio.manifests.ru || {};
+      audio.manifests.ru.lines = audio.manifests.ru.lines || {};
+      audio.buffers = audio.buffers || new Map();
+      audio.dynamicLines = audio.dynamicLines || {};
+      return audio;
+    }
+
+    prune(audio) {
+      const keys = Object.keys(audio.dynamicLines);
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_DYNAMIC_LINES))) {
+        delete audio.dynamicLines[key];
+        delete audio.manifests.ru.lines[key];
+        audio.buffers.delete("ru:" + key);
+      }
+    }
+
+    async decode(arrayBuffer) {
+      const audio = this.ensureChannel();
+      if (!audio || !audio.ctx) return null;
+      if (audio.ctx.state === "suspended") {
+        try {
+          await audio.ctx.resume();
+        } catch {}
+      }
+      return audio.ctx.decodeAudioData(arrayBuffer.slice(0));
+    }
+
+    async play(arrayBuffer, text) {
+      const audio = this.ensureChannel();
+      if (!audio || !audio.ctx) return null;
+      const buffer = await this.decode(arrayBuffer);
+      if (!buffer) return null;
+
+      audio.stopVoice();
+      const key = "__nh_" + Date.now() + "_" + ++this.counter;
+      audio.manifests.ru.lines[key] = { hash: "dynamic" };
+      audio.buffers.set("ru:" + key, Promise.resolve(buffer));
+      audio.dynamicLines[key] = [text, "", ""];
+      this.prune(audio);
+
+      const position = () => this.game.haruko.headPosition(this.headPoint);
+      try {
+        const handle = await audio.speak(key, { position: position });
+        if (handle) return handle;
+      } catch (error) {
+        NH.warn("native dynamic speak failed, playing raw audio", error);
+      }
+      return this.playRaw(buffer);
+    }
+
+    playRaw(buffer) {
+      const audio = this.audio;
+      const context = audio.ctx;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      const gain = context.createGain();
+      gain.gain.value = 1;
+      source.connect(gain);
+      gain.connect(audio.voiceIn || audio.master || context.destination);
+
+      const startTime = context.currentTime + 0.03;
+      const handle = {
+        id: "nh_raw",
+        stopped: false,
+        duration: buffer.duration,
+        src: source,
+        nodes: [source, gain],
+        update: () => {},
+        time: () => context.currentTime - startTime,
+        visemes: () => null,
+        finished: () => handle.stopped || context.currentTime - startTime >= buffer.duration,
+      };
+
+      source.start(startTime);
+      audio.current = handle;
+      audio.duck(true);
+      return handle;
+    }
+
+    stop() {
+      if (this.audio) this.audio.stopVoice();
+    }
+  }
+
+  NH.VoicePlayer = VoicePlayer;
+})(window.NeuroHaruko = window.NeuroHaruko || {});

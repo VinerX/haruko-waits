@@ -67,16 +67,19 @@
       this.byUid = new Map();
       this.playToken = 0;
       this.speaking = false;
+      this.speechId = "";
+      this.playWatchdog = null;
+      this.playEntry = null;
       this.bindTypingFocus();
     }
 
     bindTypingFocus() {
       const input = this.ui.inputEl;
       input.addEventListener("focus", () => {
-        if (this.isOpen) this.game.input.enabled = false;
+        if (this.isOpen) { this.ptt.cancel(); this.clearKeys(); this.game.input.enabled = false; }
       });
       input.addEventListener("blur", () => {
-        if (this.isOpen) this.game.input.enabled = true;
+        if (this.isOpen) { this.clearKeys(); this.game.input.enabled = this.previousInputEnabled; }
       });
     }
 
@@ -89,6 +92,8 @@
     }
 
     onStatus(status) {
+      this.ptt.onStatus(status);
+      if (!this.bridge.connected && this.speaking) this.cancelPlayback();
       const python = status && status.python;
       if (!python || !python.connected) {
         const reason = python && python.last_error ? " (" + python.last_error + ")" : "";
@@ -99,24 +104,24 @@
     }
 
     open() {
-      if (this.isOpen) {
-        this.ui.focus();
-        return;
-      }
+      if (this.isOpen) return;
       if (this.game.ui.modal) return;
+      this.bridge.authenticate();
+      this.ptt.refreshSettings();
       this.isOpen = true;
       this.ui.show();
       document.body.classList.add("nh-dock-open");
       this.releasePointer();
       this.clearKeys();
       this.previousInputEnabled = this.game.input.enabled !== false;
-      this.game.input.enabled = false;
+      this.game.input.enabled = this.previousInputEnabled;
       this.keyGuard = (event) => this.guardKey(event);
       window.addEventListener("keydown", this.keyGuard, true);
       this.ui.scroll();
     }
 
     close() {
+      this.ptt.cancel();
       if (!this.isOpen) return;
       this.isOpen = false;
       if (this.keyGuard) {
@@ -180,6 +185,7 @@
     }
 
     async send(text) {
+      this.ptt.cancel();
       const ready = this.bridge.status && this.bridge.status.python;
       if (!ready || !ready.connected) {
         this.ui.addSystem(this.describeError({ message: "python_unavailable" }));
@@ -254,7 +260,7 @@
         this.ui.addReply(String(entry.result.response));
       }
 
-      if (TERMINAL.has(status)) this.complete(entry, body, status);
+      if (TERMINAL.has(status) && !entry.completed) { entry.completed = true; this.complete(entry, body, status); }
     }
 
     complete(entry, body, status) {
@@ -289,21 +295,38 @@
     }
 
     play(entry) {
+      this.cancelPlayback();
+      const token = ++this.playToken;
+      this.playEntry = entry;
+      this.speechId = NH.uuid();
       this.setSpeaking(true);
-      return this.playReply(entry).finally(() => this.setSpeaking(false));
+      this.playWatchdog = setTimeout(() => {
+        if (token !== this.playToken) return;
+        this.cancelPlayback();
+        this.ui.setStatus(NH.t("Озвучка прервана: превышено время ожидания"), "offline");
+      }, 180000);
+      return this.playReply(entry, token).finally(() => {
+        if (token !== this.playToken) return;
+        clearTimeout(this.playWatchdog);
+        this.playWatchdog = null;
+        this.playEntry = null;
+        this.setSpeaking(false);
+      });
     }
 
     setSpeaking(active) {
       if (this.speaking === active) return;
       this.speaking = active;
-      if (!this.bridge.connected) return;
-      this.bridge
-        .send({ action: "speech_state", active: active, character: NH.characterId })
-        .catch(() => {});
+      if (active) this.ptt.cancel();
+      const speechId = this.speechId;
+      if (!this.bridge.connected || !speechId) return;
+      this.bridge.send({
+        action: "speech_state", active, character: NH.characterId,
+        speech_id: speechId, duration_sec: active ? 180 : 0,
+      }).catch(error => NH.warn("speech_state delivery failed", error));
     }
 
-    async playReply(entry) {
-      const token = ++this.playToken;
+    async playReply(entry, token) {
       const result = entry.result || {};
       const segments = normalizeSegments(result);
 
@@ -313,7 +336,7 @@
         if (token !== this.playToken) return;
         if (buffer) {
           try {
-            handle = await this.voice.play(buffer, String(result.response || ""));
+            handle = await this.voice.play(buffer, String(result.response || ""), () => token === this.playToken);
           } catch (error) {
             NH.warn("voice playback failed", error);
           }
@@ -353,12 +376,12 @@
           }
           await nextFrame();
         }
-        this.game.ui.hideSubtitle();
+        if (token === this.playToken) this.game.ui.hideSubtitle();
         if (token !== this.playToken || (handle && handle.stopped)) break;
       }
 
-      this.game.ui.hideSubtitle();
       if (token !== this.playToken) return;
+      this.game.ui.hideSubtitle();
       this.finish(entry);
       this.ui.setBusy(false);
       this.ui.setStatus(NH.t("связь с NeuroMita есть"), "online");
@@ -366,7 +389,9 @@
 
     async fetchAudio(relative) {
       try {
-        const response = await fetch(this.bridge.audioUrl(relative), { cache: "no-store" });
+        const url = this.bridge.audioUrl(relative);
+        if (!url) return null;
+        const response = await fetch(url, { cache: "no-store", headers: this.bridge.headers(), signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error("HTTP " + response.status);
         return await response.arrayBuffer();
       } catch (error) {
@@ -377,7 +402,15 @@
 
     cancelPlayback() {
       this.playToken += 1;
+      clearTimeout(this.playWatchdog);
+      this.playWatchdog = null;
       this.voice.stop();
+      this.setSpeaking(false);
+      if (this.playEntry) {
+        this.finish(this.playEntry);
+        this.playEntry = null;
+        this.ui.setBusy(false);
+      }
       this.game.ui.hideSubtitle();
     }
 
@@ -413,6 +446,8 @@
       const original = game[name];
       if (typeof original !== "function" || original.__neuroharuko) continue;
       const wrapped = function (...args) {
+        NH.app?.ptt.cancel();
+        NH.app?.close();
         NH.mode = mode;
         return original.apply(this, args);
       };
@@ -456,7 +491,8 @@
 
   NH.openSandbox = async function openSandbox() {
     const game = NH.game || (await NH.waitForGame());
-    NH.ensureApp(game);
+    const app = NH.ensureApp(game);
+    app.bridge.authenticate();
     try {
       game.beginPlay();
       await game.enterZone("apartment", { black: false });

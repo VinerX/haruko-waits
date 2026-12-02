@@ -31,6 +31,8 @@
       this.phase = "idle";
       this.hideTimer = null;
       this.settings = null;
+      this.autoTimer = null;
+      this.commandQueue = Promise.resolve();
       this.session = "";
       this.onKeyDown = (event) => this.handleKeyDown(event);
       this.onKeyUp = (event) => this.handleKeyUp(event);
@@ -86,7 +88,7 @@
         this.showError(this.describe("python_unavailable"));
         return;
       }
-      this.refreshSettings();
+      clearTimeout(this.autoTimer);
       if (this.app.speaking) {
         this.showError(this.describe("speech_blocked"));
         return;
@@ -94,11 +96,19 @@
       clearTimeout(this.hideTimer);
       const capture = {
         session: this.session, held: true, first: 0, last: 0,
-        id: "", revision: -1, acked: false, heartbeat: null,
-        ackTimer: null, resultTimer: null,
+        id: "", stateRevision: -1, acked: false, heartbeat: null,
+        preflight: null, ackTimer: null, resultTimer: null, stopGeneration: 0,
       };
       this.capture = capture;
       this.setPhase("starting");
+      capture.preflight = setTimeout(() => this.beginCapture(capture), 750);
+      this.refreshSettings();
+    }
+
+    beginCapture(capture) {
+      if (this.capture !== capture || !capture.held || capture.first) return;
+      clearTimeout(capture.preflight);
+      if (!this.canCapture() || this.app.speaking) { this.cancel(); return; }
       capture.ackTimer = setTimeout(() => this.fail("capture_timeout", capture), ACK_TIMEOUT_MS);
       this.send(capture, true, false);
       capture.heartbeat = setInterval(() => {
@@ -112,6 +122,7 @@
       const capture = this.capture;
       if (!capture?.held) return;
       capture.held = false;
+      if (!capture.first) { this.cancel(); return; }
       clearInterval(capture.heartbeat);
       this.setPhase("recognizing");
       this.send(capture, false, false);
@@ -123,14 +134,16 @@
       if (this.capture !== capture || !capture) return;
       this.capture = null;
       clearInterval(capture.heartbeat);
+      clearTimeout(capture.preflight);
       clearTimeout(capture.ackTimer);
       clearTimeout(capture.resultTimer);
-      if (notify && this.app.bridge.connected && capture.session === this.session) {
+      if (notify && capture.first && this.app.bridge.connected && capture.session === this.session) {
         this.send(capture, false, true);
       }
     }
 
     cancel() {
+      clearTimeout(this.autoTimer);
       this.clearCapture(this.capture, true);
       clearTimeout(this.hideTimer);
       this.setPhase("idle");
@@ -141,9 +154,14 @@
       const generation = this.generation;
       if (!capture.first) capture.first = generation;
       capture.last = generation;
-      this.app.bridge.send({
-        action: "asr_ptt_state", active, generation, cancelled,
-        expected_session_id: capture.session,
+      if (!active && !cancelled) capture.stopGeneration = generation;
+      this.commandQueue = this.commandQueue.then(() => {
+        if (capture.session !== this.session || !this.app.bridge.connected) return;
+        if (active && this.capture !== capture) return;
+        return this.app.bridge.send({
+          action: "asr_ptt_state", active, generation, cancelled,
+          expected_session_id: capture.session,
+        });
       }).catch((error) => {
         if (this.capture === capture && !cancelled) this.fail(String(error?.message || error), capture);
       });
@@ -157,7 +175,7 @@
         if (capture && this.settings?.MIC_ACTIVE === false) this.fail("microphone_disabled", capture);
         else if (capture && this.settings?.ASR_INPUT_MODE && this.settings.ASR_INPUT_MODE !== "ptt") {
           this.fail("wrong_input_mode", capture);
-        }
+        } else if (capture) this.beginCapture(capture);
         return true;
       }
       if (message.type === "asr_capture_state") {
@@ -184,8 +202,9 @@
       if (message.phase === "ack") {
         const generation = message.command_generation;
         if (!Number.isSafeInteger(generation) || generation < capture.first || generation > capture.last) return;
-        if (message.accepted === false) {
-          if (generation === capture.last || !capture.acked) this.fail(String(message.error || "capture_not_ready"), capture);
+        const startCommand = !capture.stopGeneration || generation < capture.stopGeneration;
+        if (message.accepted === false || (startCommand && message.active !== true && message.error)) {
+          if (startCommand || generation === capture.stopGeneration) this.fail(String(message.error || "capture_not_ready"), capture);
           return;
         }
         if (message.accepted === true && message.active === true) {
@@ -197,17 +216,18 @@
         return;
       }
       if (!this.matches(capture, message)) return;
-      if (!Number.isSafeInteger(message.revision) || message.revision <= capture.revision) return;
+      if (!Number.isSafeInteger(message.revision) || message.revision <= capture.stateRevision) return;
       capture.id = message.capture_id;
-      capture.revision = message.revision;
+      capture.stateRevision = message.revision;
       if (message.phase === "error") this.fail(String(message.error || "capture_not_ready"), capture);
+      else if (message.phase === "completed" && message.error) this.fail(String(message.error), capture);
       else if (message.phase === "cancelled") this.fail("capture_cancelled", capture);
       else if (message.phase === "listening" || message.phase === "speech") {
         if (capture.held && capture.acked) this.setPhase("listening");
       } else if (message.phase === "recognizing" && !capture.held) this.setPhase("recognizing");
-      else if (message.phase === "idle" && !capture.held && !message.pending) {
+      else if (message.phase === "completed" && !message.pending) {
         // No final text (empty capture). Python sends final text before terminal state.
-        this.clearCapture(capture, false);
+        this.clearCapture(capture, capture.held);
         this.setPhase("idle");
       }
     }
@@ -215,15 +235,25 @@
     onText(message) {
       const capture = this.capture;
       if (!this.matches(capture, message) || message.final !== true) return;
-      if (!Number.isSafeInteger(message.revision) || message.revision < capture.revision) return;
+      if (!Number.isSafeInteger(message.revision) || message.revision < 0) return;
       const text = String(message.text || "").trim();
       this.clearCapture(capture, capture.held);
       this.setPhase("idle");
       if (!text || !this.canCapture()) return;
-      // Preserve the draft: autosend is intentionally deferred until its delay,
-      // speech and manual-edit semantics can be implemented without data loss.
       if (!this.app.isOpen) this.app.open();
+      const input = this.app.ui.inputEl;
+      const hadDraft = Boolean(input.value.trim());
       this.app.ui.appendDraft(text);
+      const draft = input.value;
+      const delay = Number(message.delay_sec || 0);
+      if (message.autosend === true && !hadDraft && Number.isFinite(delay) && delay >= 0 && delay <= 120) {
+        this.autoTimer = setTimeout(() => {
+          if (this.capture || !this.app.isOpen || !this.canCapture() ||
+              this.app.speaking || this.app.ui.busy || document.activeElement === input ||
+              input.value !== draft || !this.app.bridge.connected) return;
+          this.app.ui.submit();
+        }, delay * 1000);
+      }
     }
 
     fail(code, capture = this.capture) {

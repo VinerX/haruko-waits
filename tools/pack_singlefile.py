@@ -29,6 +29,7 @@ MIME_MAP = {
 
 NEUROHARUKO_SCRIPTS = (
     "core.js",
+    "character.js",
     "prompt.js",
     "actions.js",
     "voice.js",

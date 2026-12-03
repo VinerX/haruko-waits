@@ -1,7 +1,10 @@
 /* Панель чата с Харуко: нижний док поверх игры, игра остаётся играбельной. */
 
+body.nh-dock-open {
+  --nh-dock-height: clamp(148px, 26vh, 234px);
+}
+
 .nh-dock {
-  --nh-gap: 10px;
   position: fixed;
   left: 0;
   right: 0;
@@ -9,11 +12,9 @@
   z-index: 40;
   display: flex;
   flex-direction: column;
-  height: clamp(220px, 34vh, 360px);
-  background: linear-gradient(180deg, rgba(45, 22, 40, 0.93), rgba(20, 10, 18, 0.97));
-  border-top: 1px solid rgba(255, 143, 179, 0.35);
-  box-shadow: 0 -18px 40px rgba(10, 4, 9, 0.55);
-  backdrop-filter: blur(14px);
+  height: var(--nh-dock-height);
+  background: rgba(25, 15, 23, 0.95);
+  border-top: 1px solid rgba(255, 143, 179, 0.2);
   color: var(--cream);
   font-family: var(--font);
   pointer-events: auto;
@@ -26,18 +27,22 @@
 .nh-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  gap: 8px;
+  padding: 4px 12px;
 }
 
 .nh-head b {
   font-family: var(--title);
-  font-size: 16px;
+  font-size: 14px;
   letter-spacing: 0.02em;
 }
 
 .nh-status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.5);
 }
@@ -54,13 +59,20 @@
   color: #ff9b9b;
 }
 
-.nh-head .nh-spacer {
-  flex: 1;
+.nh-character {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
 }
 
-.nh-head .nh-hint {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.35);
+.nh-character select {
+  max-width: 24vw;
+  padding: 3px 6px;
+  border: 1px solid #79586e;
+  border-radius: 5px;
+  color: inherit;
+  background: #301a2a;
 }
 
 .nh-close {
@@ -77,13 +89,37 @@
   color: #fff;
 }
 
+.nh-prompt {
+  font: inherit;
+  font-size: 12px;
+  color: var(--rose);
+}
+
+.nh-world-caption {
+  position: fixed;
+  z-index: 20;
+  transform: translate(-50%, -100%);
+  width: max-content;
+  max-width: min(340px, 42vw);
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(25, 15, 23, 0.88);
+  color: var(--cream);
+  font: 600 14px/1.35 var(--font);
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
 .nh-log {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--nh-gap);
-  padding: 14px 20px;
+  gap: 5px;
+  padding: 3px 12px 6px;
   scrollbar-width: thin;
 }
 
@@ -98,9 +134,9 @@
 
 .nh-msg {
   max-width: min(760px, 80%);
-  padding: 9px 13px;
-  border-radius: 14px;
-  font-size: 15px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 14px;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -153,19 +189,27 @@
 .nh-compose {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
-  padding: 10px 20px 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
+  gap: 6px;
+  margin: 0 12px 8px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.nh-compose:focus-within {
+  border-color: rgba(255, 143, 179, 0.55);
 }
 
 .nh-input {
   flex: 1;
-  min-height: 38px;
-  max-height: 132px;
-  padding: 9px 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
+  min-width: 0;
+  min-height: 28px;
+  max-height: min(80px, calc(var(--nh-dock-height) / 2));
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
   color: var(--cream);
   font: inherit;
   font-size: 15px;
@@ -176,7 +220,6 @@
 
 .nh-input:focus {
   outline: none;
-  border-color: rgba(255, 143, 179, 0.6);
 }
 
 .nh-input:disabled {
@@ -184,12 +227,18 @@
 }
 
 .nh-send {
-  height: 38px;
-  padding: 0 18px;
-  border-radius: 12px;
-  background: var(--rose);
-  color: #2a0f1f;
-  font-weight: 700;
+  flex: none;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--rose);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.nh-send:hover:not(:disabled) {
+  background: rgba(255, 143, 179, 0.16);
 }
 
 .nh-send:disabled {
@@ -199,7 +248,7 @@
 
 /* Док перекрывает нижнюю часть экрана, поэтому субтитры поднимаются над ним. */
 body.nh-dock-open .subtitle {
-  bottom: calc(clamp(220px, 34vh, 360px) + 26px);
+  bottom: calc(var(--nh-dock-height) + 26px);
 }
 
 /* Индикатор голосового ввода: виден и при закрытой панели. */
@@ -228,7 +277,7 @@ body.nh-dock-open .subtitle {
 }
 
 body.nh-dock-open .nh-mic-hud {
-  bottom: calc(clamp(220px, 34vh, 360px) + 18px);
+  bottom: calc(var(--nh-dock-height) + 18px);
 }
 
 .nh-mic-hud[hidden] {

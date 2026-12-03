@@ -13,8 +13,9 @@ const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.2";
 const ALLOWED_ACTIONS = new Set([
   "hello",
   "get_settings",
@@ -46,7 +47,19 @@ const CONFIG = {
   clientRole: readOption("client-role", process.env.NH_CLIENT_ROLE || "game"),
 };
 
+const openGame = process.argv.includes("--open");
+const gameFile = openGame ? path.join(__dirname, "../dist/Haruko-Zhdet.html") : null;
+if (gameFile && !fs.existsSync(gameFile)) throw new Error("Build dist/Haruko-Zhdet.html first");
+const accessToken = (!openGame && process.env.NH_BRIDGE_TOKEN) || crypto.randomBytes(24).toString("hex");
+if (!["127.0.0.1", "localhost"].includes(CONFIG.host)) {
+  throw new Error("Bridge must bind to loopback");
+}
 const state = {
+  owner: "",
+  lastGeneration: -1,
+  pttActive: false,
+  speech: null,
+  speechTimer: null,
   socket: null,
   connected: false,
   connecting: false,
@@ -101,6 +114,27 @@ function writeToPython(payload) {
   return true;
 }
 
+function clearOwnerInput() {
+  if (state.sessionId) {
+    const generation = Math.max(state.lastGeneration + 1, Date.now() * 1000);
+    state.lastGeneration = generation;
+    writeToPython({ action: "asr_ptt_state", active: false, cancelled: true,
+      generation, session_id: state.sessionId });
+  }
+  state.pttActive = false;
+  clearSpeech();
+}
+
+function clearSpeech() {
+  clearTimeout(state.speechTimer);
+  state.speechTimer = null;
+  if (state.speech) {
+    writeToPython({ action: "speech_state", active: false,
+      character: state.speech.character, speech_id: state.speech.speech_id });
+    state.speech = null;
+  }
+}
+
 function handlePythonMessage(rawLine) {
   const line = rawLine.trim();
   if (!line) return;
@@ -133,6 +167,7 @@ function attachAudioToken(message) {
   }
 
   const audioPath = String(body.result.voiceover_path || "").trim();
+  delete body.result.voiceover_path;
   if (!audioPath) return;
 
   const extension = path.extname(audioPath).toLowerCase();
@@ -213,6 +248,11 @@ function connectToPython() {
     state.connected = false;
     state.connecting = false;
     state.sessionId = "";
+    state.lastGeneration = -1;
+    state.pttActive = false;
+    state.speech = null;
+    clearTimeout(state.speechTimer);
+    state.speechTimer = null;
     state.socket = null;
     if (wasConnected) log("python connection closed");
     broadcastStatus();
@@ -266,7 +306,8 @@ function sendJson(response, statusCode, payload) {
 
 function serveAudio(request, response, token) {
   const entry = state.audioTokens.get(token);
-  if (!entry) {
+  if (!entry || Date.now() - entry.createdAt > AUDIO_TOKEN_TTL_MS) {
+    state.audioTokens.delete(token);
     sendJson(response, 404, { error: "audio_token_not_found" });
     return;
   }
@@ -320,17 +361,52 @@ function serveAudio(request, response, token) {
 
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, `http://${CONFIG.host}:${CONFIG.httpPort}`);
+  const origin = request.headers.origin;
+  let allowedOrigin = !origin || origin === "null";
+  try {
+    const parsed = new URL(origin);
+    allowedOrigin = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
+  } catch {}
+  const hostAllowed = ["127.0.0.1", "localhost"].some(host => request.headers.host === host + ":" + server.address().port);
+  if (!hostAllowed || !allowedOrigin) {
+    sendJson(response, 403, { error: "bridge_origin_denied" });
+    return;
+  }
 
   if (request.method === "OPTIONS") {
     response.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Headers": "Content-Type, X-NH-Token, X-NH-Client",
       "Access-Control-Max-Age": "600",
     });
     response.end();
     return;
   }
+
+  if (gameFile && request.method === "GET" && url.pathname === "/Haruko-Zhdet.html") {
+    const stream = fs.createReadStream(gameFile);
+    stream.on("open", () => {
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+      });
+      stream.pipe(response);
+    });
+    stream.on("error", () => response.destroy());
+    response.on("close", () => stream.destroy());
+    return;
+  }
+
+  const supplied = String(request.headers["x-nh-token"] || url.searchParams.get("token") || "");
+  const suppliedBytes = Buffer.from(supplied);
+  const expectedBytes = Buffer.from(accessToken);
+  if (suppliedBytes.length !== expectedBytes.length || !crypto.timingSafeEqual(suppliedBytes, expectedBytes)) {
+    sendJson(response, 401, { error: "bridge_auth_required" });
+    return;
+  }
+  const client = String(request.headers["x-nh-client"] || url.searchParams.get("client") || "");
 
   if (request.method === "GET" && url.pathname === "/api/health") {
     sendJson(response, 200, publicStatus());
@@ -338,6 +414,8 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (request.method === "GET" && url.pathname === "/api/events") {
+    if (!client || state.owner) { sendJson(response, 409, { error: "bridge_client_busy" }); return; }
+    state.owner = client;
     response.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-store",
@@ -357,14 +435,16 @@ const server = http.createServer(async (request, response) => {
       }
     }, 15000);
 
-    request.on("close", () => {
+    response.on("close", () => {
       clearInterval(heartbeat);
       state.clients.delete(response);
+      if (state.owner === client) { clearOwnerInput(); state.owner = ""; }
     });
     return;
   }
 
   if (request.method === "POST" && url.pathname === "/api/rpc") {
+    if (!client || state.owner !== client) { sendJson(response, 409, { error: "bridge_client_busy" }); return; }
     let payload;
     try {
       payload = await readJsonBody(request);
@@ -377,7 +457,8 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 400, { error: "payload_must_be_object" });
       return;
     }
-    if (!ALLOWED_ACTIONS.has(payload.action)) {
+    if (state.owner !== client) { sendJson(response, 409, { error: "bridge_client_busy" }); return; }
+    if (!ALLOWED_ACTIONS.has(payload.action) || payload.action === "hello") {
       sendJson(response, 400, { error: `action_not_allowed: ${payload.action}` });
       return;
     }
@@ -387,6 +468,10 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 503, { error: "python_session_unknown" });
         return;
       }
+      if (payload.expected_session_id !== state.sessionId || !Number.isSafeInteger(payload.generation) || payload.generation <= state.lastGeneration || typeof payload.active !== "boolean" || typeof payload.cancelled !== "boolean") {
+        sendJson(response, 409, { error: "stale_asr_command" }); return;
+      }
+      delete payload.expected_session_id;
       payload.session_id = state.sessionId;
     }
     if (!state.connected) {
@@ -398,11 +483,26 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 503, { error: "python_write_failed" });
       return;
     }
+    if (payload.action === "asr_ptt_state") {
+      state.lastGeneration = payload.generation;
+      state.pttActive = payload.active;
+    } else if (payload.action === "speech_state") {
+      if (payload.active === true) {
+        clearTimeout(state.speechTimer);
+        state.speech = { character: payload.character, speech_id: payload.speech_id };
+        state.speechTimer = setTimeout(clearSpeech, 185000);
+      } else if (state.speech?.speech_id === payload.speech_id) {
+        clearTimeout(state.speechTimer);
+        state.speechTimer = null;
+        state.speech = null;
+      }
+    }
     sendJson(response, 202, { ok: true });
     return;
   }
 
   if (request.method === "GET" && url.pathname.startsWith("/api/audio/")) {
+    if (!client || state.owner !== client) { sendJson(response, 409, { error: "bridge_client_busy" }); return; }
     serveAudio(request, response, url.pathname.slice("/api/audio/".length));
     return;
   }
@@ -410,10 +510,24 @@ const server = http.createServer(async (request, response) => {
   sendJson(response, 404, { error: "not_found" });
 });
 
+server.on("error", (error) => {
+  log(error.code === "EADDRINUSE" && openGame
+    ? "NeuroHaruko port is busy. Use the existing game tab or close the other bridge."
+    : error.message);
+  process.exitCode = 1;
+});
+
 server.listen(CONFIG.httpPort, CONFIG.host, () => {
-  log(`NeuroHaruko Bridge ${VERSION} on http://${CONFIG.host}:${CONFIG.httpPort}`);
+  const baseUrl = `http://${CONFIG.host}:${server.address().port}`;
+  log(`NeuroHaruko Bridge ${VERSION} on ${baseUrl}`);
+  log(`Bridge access token: ${accessToken}`);
   log(`Python target ${CONFIG.pythonHost}:${CONFIG.pythonPort}`);
   connectToPython();
+  if (openGame) {
+    const url = `${baseUrl}/Haruko-Zhdet.html#nh-token=${accessToken}`;
+    const browser = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { stdio: "ignore" });
+    browser.on("error", () => log(`Open ${baseUrl}/Haruko-Zhdet.html in your browser and see the manual launch instructions in README.md.`));
+  }
 });
 
 function shutdown() {

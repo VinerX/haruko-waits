@@ -57,6 +57,7 @@
       this.ui = new NH.ChatUI({
         onSend: (text) => this.send(text),
         onClose: () => this.close(),
+        onCharacter: (id) => NH.setCharacter(id),
       });
       this.ptt = new NH.PttController(this);
       this.isOpen = false;
@@ -67,28 +68,41 @@
       this.byUid = new Map();
       this.playToken = 0;
       this.speaking = false;
+      this.speechId = "";
+      this.playWatchdog = null;
+      this.playEntry = null;
+      this.captionPoint = game.engine.camera.position.clone();
+      this.captionScreen = this.captionPoint.clone();
+      this.worldCaption = document.createElement("div");
+      this.worldCaption.className = "nh-world-caption";
+      this.worldCaption.hidden = true;
+      document.body.appendChild(this.worldCaption);
       this.bindTypingFocus();
     }
 
     bindTypingFocus() {
-      const input = this.ui.inputEl;
-      input.addEventListener("focus", () => {
-        if (this.isOpen) this.game.input.enabled = false;
+      this.ui.root.addEventListener("focusin", () => {
+        if (this.isOpen) { this.ptt.cancel(); this.clearKeys(); this.game.input.enabled = false; }
       });
-      input.addEventListener("blur", () => {
-        if (this.isOpen) this.game.input.enabled = true;
+      this.ui.root.addEventListener("focusout", (event) => {
+        if (this.ui.root.contains(event.relatedTarget)) return;
+        if (this.isOpen) { this.clearKeys(); this.game.input.enabled = this.previousInputEnabled; }
       });
     }
 
     start() {
       this.bridge.on("status", (status) => this.onStatus(status));
       this.bridge.on("message", (message) => this.onMessage(message));
-      this.bridge.start();
       this.ptt.start();
       this.ui.setStatus(NH.t("проверяем связь…"), "busy");
     }
 
     onStatus(status) {
+      this.ptt.onStatus(status);
+      if (!this.bridge.connected) {
+        this.ui.setCharacters([], NH.characterId);
+        if (this.speaking) this.cancelPlayback();
+      }
       const python = status && status.python;
       if (!python || !python.connected) {
         const reason = python && python.last_error ? " (" + python.last_error + ")" : "";
@@ -99,24 +113,26 @@
     }
 
     open() {
-      if (this.isOpen) {
-        this.ui.focus();
-        return;
-      }
+      if (this.isOpen) return;
       if (this.game.ui.modal) return;
+      if (!this.bridge.authenticate()) {
+        this.ui.setStatus(NH.t("Для связи запустите NeuroHaruko.cmd"), "offline");
+      }
+      this.ptt.refreshSettings();
       this.isOpen = true;
       this.ui.show();
       document.body.classList.add("nh-dock-open");
       this.releasePointer();
       this.clearKeys();
       this.previousInputEnabled = this.game.input.enabled !== false;
-      this.game.input.enabled = false;
+      this.game.input.enabled = this.previousInputEnabled;
       this.keyGuard = (event) => this.guardKey(event);
       window.addEventListener("keydown", this.keyGuard, true);
       this.ui.scroll();
     }
 
     close() {
+      this.ptt.cancel();
       if (!this.isOpen) return;
       this.isOpen = false;
       if (this.keyGuard) {
@@ -134,10 +150,6 @@
     }
 
     guardKey(event) {
-      // Игра не должна получать клавиши, пока открыта панель: движение выключено
-      // через input.enabled, Escape закрывает панель вместо паузы, а Enter
-      // переводит её из просмотра в набор — иначе фокус в поле ввода всегда
-      // забирал бы V у голосового ввода.
       if (this.game.ui.modal) return;
       if (event.code === "Escape") {
         event.preventDefault();
@@ -145,7 +157,7 @@
         this.close();
         return;
       }
-      if (event.code === "Enter" && event.target !== this.ui.inputEl) {
+      if (event.code === "Enter" && !this.ui.root.contains(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         this.ui.focus();
@@ -180,8 +192,8 @@
     }
 
     async send(text) {
-      const ready = this.bridge.status && this.bridge.status.python;
-      if (!ready || !ready.connected) {
+      this.ptt.cancel();
+      if (!this.bridge.connected) {
         this.ui.addSystem(this.describeError({ message: "python_unavailable" }));
         return;
       }
@@ -194,16 +206,17 @@
       const snapshot = NH.Prompt.buildSnapshot(this.game, "sandbox");
       const context = NH.Prompt.buildContext(snapshot);
       const reqId = NH.uuid();
-      const entry = { reqId: reqId, uid: "", status: "", result: null, textShown: false, timer: null };
+      const character = NH.characterId;
+      const entry = { reqId, character, uid: "", status: "", result: null, textShown: false, timer: null };
       this.pending.set(reqId, entry);
 
       try {
         await this.bridge.send({
           action: "create_task",
           type: "answer",
-          character: NH.characterId,
+          character,
           sender: "Player",
-          participants: [NH.characterId],
+          participants: [character],
           origin_message_id: "",
           req_id: reqId,
           data: { message: text },
@@ -217,8 +230,9 @@
         return;
       }
 
+      if (!this.pending.has(reqId) || entry.textShown) return;
       entry.timer = setTimeout(() => {
-        if (entry.textShown) return;
+        this.finish(entry);
         this.ui.clearThinking();
         this.ui.setBusy(false);
         this.ui.addSystem(NH.t("Python не ответил за 45 секунд. Проверьте модель и подключение игры."));
@@ -226,6 +240,14 @@
     }
 
     onMessage(message) {
+      if (message?.type === "loaded_settings") {
+        const ids = Object.keys(message.body?.characters_stats || {});
+        if (ids.length) {
+          const preferred = [NH.characterId, NH.defaultCharacterId, ids[0]].find(id => ids.includes(id));
+          if (preferred !== NH.characterId) NH.setCharacter(preferred);
+          this.ui.setCharacters(ids, NH.characterId);
+        }
+      }
       if (this.ptt.handleMessage(message)) return;
       if (!message || message.type !== "task_update") return;
       const body = message.body || {};
@@ -254,7 +276,7 @@
         this.ui.addReply(String(entry.result.response));
       }
 
-      if (TERMINAL.has(status)) this.complete(entry, body, status);
+      if (TERMINAL.has(status) && !entry.completed) { entry.completed = true; this.complete(entry, body, status); }
     }
 
     complete(entry, body, status) {
@@ -289,21 +311,38 @@
     }
 
     play(entry) {
+      this.cancelPlayback();
+      const token = ++this.playToken;
+      this.playEntry = entry;
+      this.speechId = NH.uuid();
       this.setSpeaking(true);
-      return this.playReply(entry).finally(() => this.setSpeaking(false));
+      this.playWatchdog = setTimeout(() => {
+        if (token !== this.playToken) return;
+        this.cancelPlayback();
+        this.ui.setStatus(NH.t("Озвучка прервана: превышено время ожидания"), "offline");
+      }, 180000);
+      return this.playReply(entry, token).finally(() => {
+        if (token !== this.playToken) return;
+        clearTimeout(this.playWatchdog);
+        this.playWatchdog = null;
+        this.playEntry = null;
+        this.setSpeaking(false);
+      });
     }
 
     setSpeaking(active) {
       if (this.speaking === active) return;
       this.speaking = active;
-      if (!this.bridge.connected) return;
-      this.bridge
-        .send({ action: "speech_state", active: active, character: NH.characterId })
-        .catch(() => {});
+      if (active) this.ptt.cancel();
+      const speechId = this.speechId;
+      if (!this.bridge.connected || !speechId) return;
+      this.bridge.send({
+        action: "speech_state", active, character: this.playEntry?.character,
+        speech_id: speechId, duration_sec: active ? 180 : 0,
+      }).catch(error => NH.warn("speech_state delivery failed", error));
     }
 
-    async playReply(entry) {
-      const token = ++this.playToken;
+    async playReply(entry, token) {
       const result = entry.result || {};
       const segments = normalizeSegments(result);
 
@@ -313,7 +352,7 @@
         if (token !== this.playToken) return;
         if (buffer) {
           try {
-            handle = await this.voice.play(buffer, String(result.response || ""));
+            handle = await this.voice.play(buffer, String(result.response || ""), () => token === this.playToken);
           } catch (error) {
             NH.warn("voice playback failed", error);
           }
@@ -341,32 +380,68 @@
         if (token !== this.playToken || (handle && handle.stopped)) break;
 
         this.actions.applySegment(item.segment);
-        const progress = this.game.ui.subtitle(String(item.segment.text), {
-          who: NH.t("Харуко"),
-          force: true,
-        });
+        const text = String(item.segment.text);
+        const updateCaption = this.showCaption(text);
 
         while (token === this.playToken && clock() < item.end) {
           if (handle && handle.stopped) break;
-          if (typeof progress === "function") {
-            progress(Math.min(1, (clock() - item.start) / Math.max(0.05, item.duration)));
-          }
+          updateCaption(Math.min(1, (clock() - item.start) / Math.max(0.05, item.duration)));
           await nextFrame();
         }
-        this.game.ui.hideSubtitle();
+        if (token === this.playToken) this.hideCaption();
         if (token !== this.playToken || (handle && handle.stopped)) break;
       }
 
-      this.game.ui.hideSubtitle();
       if (token !== this.playToken) return;
+      this.hideCaption();
       this.finish(entry);
       this.ui.setBusy(false);
       this.ui.setStatus(NH.t("связь с NeuroMita есть"), "online");
     }
 
+    showCaption(text) {
+      this.worldCaption.textContent = text;
+      let subtitle = false;
+      let progress;
+      return (fraction) => {
+        const visible = this.positionCaption();
+        this.worldCaption.hidden = !visible;
+        if (visible && subtitle) {
+          this.game.ui.hideSubtitle();
+          subtitle = false;
+        } else if (!visible && !subtitle) {
+          progress = this.game.ui.subtitle(text, { who: NH.t("Харуко"), force: true });
+          subtitle = true;
+        }
+        if (subtitle && typeof progress === "function") progress(fraction);
+      };
+    }
+
+    positionCaption() {
+      const { haruko, zone, engine: { camera } } = this.game;
+      if (!haruko?.visible) return false;
+      haruko.headPosition(this.captionPoint);
+      if (zone?.rayBlocked?.(camera.position, this.captionPoint)) return false;
+      this.captionPoint.y += 0.26;
+      const { x, y, z } = this.captionScreen.copy(this.captionPoint).project(camera);
+      if (z < -1 || z > 1 || Math.abs(x) > 0.76 || Math.abs(y) > 0.82) return false;
+      const top = (1 - y) * window.innerHeight / 2;
+      if (this.isOpen && top > this.ui.root.offsetTop - 8) return false;
+      this.worldCaption.style.left = `${(1 + x) * 50}%`;
+      this.worldCaption.style.top = `${top}px`;
+      return true;
+    }
+
+    hideCaption() {
+      this.worldCaption.hidden = true;
+      this.game.ui.hideSubtitle();
+    }
+
     async fetchAudio(relative) {
       try {
-        const response = await fetch(this.bridge.audioUrl(relative), { cache: "no-store" });
+        const url = this.bridge.audioUrl(relative);
+        if (!url) return null;
+        const response = await fetch(url, { cache: "no-store", headers: this.bridge.headers(), signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error("HTTP " + response.status);
         return await response.arrayBuffer();
       } catch (error) {
@@ -377,8 +452,16 @@
 
     cancelPlayback() {
       this.playToken += 1;
+      clearTimeout(this.playWatchdog);
+      this.playWatchdog = null;
       this.voice.stop();
-      this.game.ui.hideSubtitle();
+      this.setSpeaking(false);
+      if (this.playEntry) {
+        this.finish(this.playEntry);
+        this.playEntry = null;
+        this.ui.setBusy(false);
+      }
+      this.hideCaption();
     }
 
     finish(entry) {
@@ -413,6 +496,13 @@
       const original = game[name];
       if (typeof original !== "function" || original.__neuroharuko) continue;
       const wrapped = function (...args) {
+        const app = NH.app;
+        if (app) {
+          app.close();
+          app.cancelPlayback();
+          for (const entry of app.pending.values()) app.finish(entry);
+          app.bridge.stop();
+        }
         NH.mode = mode;
         return original.apply(this, args);
       };
@@ -423,16 +513,18 @@
 
   function installChatHotkey(game, app) {
     window.addEventListener("keydown", (event) => {
-      if (event.code !== "KeyT" || event.repeat) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.code !== "Tab" && event.code !== "KeyT") return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const target = event.target;
-      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) && event.code !== "Tab") return;
       if (NH.mode !== "sandbox" || !game.inPlay) return;
       if (game.ui.modal) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.repeat) return;
       if (app.isOpen) app.close();
       else app.open();
-    });
+    }, true);
   }
 
   NH.ensureApp = function ensureApp(game) {
@@ -454,9 +546,14 @@
     if (app) app.open();
   };
 
+  NH.connectBridge = function connectBridge(token) {
+    return NH.app?.bridge.authenticate(String(token || "")) || false;
+  };
+
   NH.openSandbox = async function openSandbox() {
     const game = NH.game || (await NH.waitForGame());
-    NH.ensureApp(game);
+    const app = NH.ensureApp(game);
+    app.bridge.authenticate();
     try {
       game.beginPlay();
       await game.enterZone("apartment", { black: false });
@@ -481,7 +578,7 @@
       game.ui.hideSubtitle();
 
       NH.mode = "sandbox";
-      game.ui.toast(NH.t("Нажмите T, чтобы написать Харуко"));
+      game.ui.toast(NH.t("Нажмите Tab, чтобы открыть чат с Харуко"));
     } catch (error) {
       NH.warn("sandbox start failed", error);
     }
